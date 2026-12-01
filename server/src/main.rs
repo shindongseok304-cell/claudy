@@ -3,6 +3,7 @@ mod claude;
 mod config;
 mod exec;
 mod jobs;
+mod queue;
 mod safety;
 mod util;
 
@@ -143,6 +144,8 @@ pub struct RunCommandParams {
     pub cwd: Option<String>,
     /// 제한 시간(초). 기본 120, 최대 1800
     pub timeout_sec: Option<u64>,
+    /// true 면 같은 호스트의 창·화면 조작 호출(window_input, app_open, ego_run 등)과 순서를 맞춰 한 번에 하나씩 실행한다. 창을 메시지로 다루는 스크립트에 쓴다
+    pub queue: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -401,6 +404,7 @@ impl Claudy {
             Err(e) => return err_text(e),
         };
         let limit = timeout(p.timeout_sec, 120, 1800);
+        let _q = if p.queue.unwrap_or(false) { Some(queue::acquire(&p.host, "run_command").await) } else { None };
         match exec::run(&plan, limit).await {
             Ok(cap) => {
                 log_audit("run_command", &p.host, &p.command, cap.exit_code, cap.duration_ms, false);
@@ -651,6 +655,7 @@ impl Claudy {
             Ok(pl) => pl,
             Err(e) => return err_text(e),
         };
+        let _q = queue::acquire(&p.host, "app_open").await;
         match exec::run(&plan, Duration::from_secs(wait + 30)).await {
             Ok(cap) => {
                 log_audit("app_open", &p.host, &p.program, cap.exit_code, cap.duration_ms, false);
@@ -802,6 +807,7 @@ impl Claudy {
             other => return err_text(format!("알 수 없는 action: {other}")),
         };
         let body = format!("{}\ntry {{ {call} }} catch {{ [Console]::Error.WriteLine($_.Exception.InnerException.Message + $_.Exception.Message); exit 3 }}", desk_head_ps());
+        let _q = queue::acquire(&p.host, "window_input").await;
         match run_simple(&host, &body, 60).await {
             Ok(out) => {
                 log_audit("window_input", &p.host, &format!("0x{hwnd:X} {action}"), Some(0), 0, false);
@@ -823,6 +829,7 @@ impl Claudy {
             p.pid.unwrap_or(0),
             if p.force.unwrap_or(false) { "true" } else { "false" }
         );
+        let _q = queue::acquire(&p.host, "window_close").await;
         match run_simple(&host, &body, 60).await {
             Ok(out) => {
                 log_audit("window_close", &p.host, &p.pid.map(|x| x.to_string()).unwrap_or_else(|| "전부".into()), Some(0), 0, false);
@@ -847,6 +854,7 @@ impl Claudy {
             ps_q(&name),
             name.replace('"', "")
         );
+        let _q = queue::acquire(&p.host, "window_isolate").await;
         match run_simple(&host, &body, 60).await {
             Ok(out) => {
                 log_audit("window_isolate", &p.host, &p.pid.to_string(), Some(0), 0, false);
@@ -954,6 +962,7 @@ impl Claudy {
         };
         let label = if guide { "ego-browser skill".to_string() } else { script.chars().take(200).collect() };
         let limit = timeout(p.timeout_sec, 60, 600);
+        let _q = queue::acquire(&p.host, "ego_run").await;
         match exec::run(&plan, limit).await {
             Ok(cap) => {
                 log_audit("ego_run", &p.host, &label, cap.exit_code, cap.duration_ms, false);
