@@ -41,6 +41,7 @@ use claudy_manager::paths;
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
 const FONT_SEMIBOLD: &[u8] = include_bytes!("../ui/fonts/Pretendard-SemiBold.woff2");
+const THEMES_JS: &str = include_str!("../ui/themes.js");
 
 /// Microsoft WebView2 SDK 의 WebView2Loader.dll(x64). 실행할 때 %LOCALAPPDATA%\\Claudy 에 풀어 읽는다.
 const LOADER_DLL: &[u8] = include_bytes!("../res/WebView2Loader.dll");
@@ -106,6 +107,9 @@ fn pick(owner: isize, cmd: &str, args: &Value) -> Result<Value, String> {
     let picked: Option<PathBuf> = if cmd == "pick.folder" {
         d.pick_folder()
     } else {
+        if filter == "image" {
+            d = d.add_filter("그림", &["png", "jpg", "jpeg", "gif", "bmp", "webp"]);
+        }
         if filter == "exe" {
             d = d.add_filter("실행 파일", &["exe", "cmd", "bat"]).add_filter("모든 파일", &["*"]);
         }
@@ -116,7 +120,7 @@ fn pick(owner: isize, cmd: &str, args: &Value) -> Result<Value, String> {
 
 /// 시간이 걸릴 수 있는 명령은 스레드에서 처리한다.
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open")
 }
 
 fn run_command(st: &Shared, owner: isize, cmd: &str, args: &Value) -> String {
@@ -152,6 +156,17 @@ fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/" | "/index.html" => ("text/html; charset=utf-8", Cow::Borrowed(INDEX_HTML.as_bytes())),
         "/fonts/Pretendard-Regular.woff2" => ("font/woff2", Cow::Borrowed(FONT_REGULAR)),
         "/fonts/Pretendard-SemiBold.woff2" => ("font/woff2", Cow::Borrowed(FONT_SEMIBOLD)),
+        "/themes.js" => ("text/javascript; charset=utf-8", Cow::Borrowed(THEMES_JS.as_bytes())),
+        p if p.starts_with("/bg/") => {
+            let dir = claudy_manager::paths::home_dir().join(".claudy");
+            match claudy_manager::terminal::bg_path(&dir, &p[4..]).and_then(|f| std::fs::read(f).ok()) {
+                Some(b) => {
+                    let mime = if p.ends_with(".png") { "image/png" } else if p.ends_with(".gif") { "image/gif" } else if p.ends_with(".webp") { "image/webp" } else if p.ends_with(".bmp") { "image/bmp" } else { "image/jpeg" };
+                    (mime, Cow::Owned(b))
+                }
+                None => return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap(),
+            }
+        }
         _ => {
             return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap();
         }

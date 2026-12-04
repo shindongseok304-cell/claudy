@@ -623,6 +623,30 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             Ok(json!({"closed": n}))
         }
         "behavior.set" => cmd_behavior_set(&mut lock(st), args),
+        "terminal.get" => Ok(crate::terminal::value(&lock(st).dd.dir)),
+        "terminal.set" => {
+            let s = lock(st);
+            let hosts = s.model.as_ref().map(|m| m.hosts.clone()).unwrap_or_default();
+            crate::terminal::set(&s.dd.dir, args, &hosts)
+        }
+        "terminal.bg" => {
+            let dir = lock(st).dd.dir.clone();
+            let name = crate::terminal::import_bg(&dir, std::path::Path::new(&arg_str(args, "path")))?;
+            Ok(json!({"name": name}))
+        }
+        "terminal.open" => {
+            let h = pick_host(&lock(st), args)?;
+            let dir = lock(st).dd.dir.clone();
+            crate::terminal::open(&dir, &h)?;
+            Ok(json!({"ok": true}))
+        }
+        "terminal.fetch" => {
+            let dir = lock(st).dd.dir.clone();
+            let n = crate::terminal::fetch_online(&dir)?;
+            let mut v = crate::terminal::value(&dir);
+            v["fetched"] = json!(n);
+            Ok(v)
+        }
         other => Err(format!("알 수 없는 명령입니다: {other}")),
     }
 }

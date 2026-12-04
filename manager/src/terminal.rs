@@ -1,0 +1,588 @@
+//! 터미널 테마. 기본 테마 1개, 호스트별 테마(비우면 기본 테마), 내 테마(기존 테마를 복제해 고친 것).
+//! 설정은 <데이터 폴더>/terminal.json 에 두고, 고칠 때마다 터미널 프로그램에 적용한다.
+//! - Windows: Windows Terminal 의 조각 설정 폴더에 Claudy 전용 파일 하나만 쓴다. 사용자 설정 파일은 건드리지 않는다.
+//! - macOS: 호스트마다 터미널 앱 프로필 파일(.terminal)을 만든다. 「열기」를 누르면 그 프로필로 창이 열린다.
+//! 색 구성표는 ui/themes.js(재배포 허가가 확인된 것만)와, 사용자가 받아 온 온라인 목록(terminal/online.json)이다.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::model::Host;
+
+/// themes.js 와 같은 색 순서
+pub const KEYS: [&str; 20] = [
+    "background", "foreground", "cursorColor", "selectionBackground", "black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
+    "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightPurple", "brightCyan", "brightWhite",
+];
+const THEMES_JS: &str = include_str!("../ui/themes.js");
+pub const DEFAULT_THEME: &str = "Campbell";
+const PREFIX: &str = "Claudy · ";
+
+pub fn default_font() -> &'static str {
+    if cfg!(target_os = "macos") { "SF Mono" } else { "Cascadia Mono" }
+}
+pub fn default_size() -> u32 {
+    if cfg!(target_os = "macos") { 13 } else { 12 }
+}
+
+/// 테마 하나. colors 는 KEYS 순서의 "#rrggbb"
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theme {
+    pub name: String,
+    pub colors: Vec<String>,
+    pub font: String,
+    pub size: u32,
+    pub opacity: u32,
+    pub bg_image: String,
+    pub bg_opacity: u32,
+    pub bg_stretch: String,
+    pub bg_align: String,
+}
+
+fn parse_array(src: &str, var: &str) -> Vec<Vec<String>> {
+    let key = format!("{var}=");
+    let Some(i) = src.find(&key) else { return Vec::new() };
+    let rest = &src[i + key.len()..];
+    let end = rest.find(";\n").unwrap_or(rest.len());
+    serde_json::from_str::<Vec<Vec<String>>>(&rest[..end]).unwrap_or_default()
+}
+
+fn from_row(r: &[String]) -> Option<Theme> {
+    if r.len() != 21 {
+        return None;
+    }
+    Some(Theme {
+        name: r[0].clone(),
+        colors: r[1..].iter().map(|c| format!("#{}", c.trim_start_matches('#').to_lowercase())).collect(),
+        font: String::new(),
+        size: 0,
+        opacity: 100,
+        bg_image: String::new(),
+        bg_opacity: 100,
+        bg_stretch: "uniformToFill".into(),
+        bg_align: "center".into(),
+    })
+}
+
+pub fn builtins() -> Vec<Theme> {
+    parse_array(THEMES_JS, "window.CLAUDY_THEMES").iter().filter_map(|r| from_row(r)).collect()
+}
+
+fn hex_ok(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn num(v: &Value, k: &str, d: u32, lo: u32, hi: u32) -> u32 {
+    v.get(k).and_then(Value::as_u64).map(|n| (n as u32).clamp(lo, hi)).unwrap_or(d)
+}
+fn st(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string()
+}
+
+/// 화면에서 받은 내 테마 한 개를 검사해 Theme 로 바꾼다
+pub fn custom_from_value(v: &Value) -> Result<Theme, String> {
+    let name = st(v, "name");
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err("테마 이름은 1~60자로 적어 주세요.".into());
+    }
+    let mut colors = Vec::new();
+    for k in KEYS {
+        let c = st(v, k).to_lowercase();
+        if !hex_ok(&c) {
+            return Err(format!("「{name}」 의 {k} 색이 올바르지 않습니다."));
+        }
+        colors.push(c);
+    }
+    let stretch = st(v, "bgStretch");
+    let align = st(v, "bgAlign");
+    Ok(Theme {
+        name,
+        colors,
+        font: st(v, "font"),
+        size: num(v, "size", 0, 0, 28),
+        opacity: num(v, "opacity", 100, 40, 100),
+        bg_image: st(v, "bgImage"),
+        bg_opacity: num(v, "bgOpacity", 100, 0, 100),
+        bg_stretch: if ["none", "fill", "uniform", "uniformToFill"].contains(&stretch.as_str()) { stretch } else { "uniformToFill".into() },
+        bg_align: if ["center", "left", "right", "top", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight"].contains(&align.as_str()) { align } else { "center".into() },
+    })
+}
+
+pub fn file(dir: &Path) -> PathBuf {
+    dir.join("terminal.json")
+}
+pub fn online_file(dir: &Path) -> PathBuf {
+    dir.join("terminal").join("online.json")
+}
+pub fn bg_dir(dir: &Path) -> PathBuf {
+    dir.join("terminal").join("bg")
+}
+
+/// 저장된 설정. 없으면 기본값
+pub fn load(dir: &Path) -> Value {
+    let mut v: Value = fs::read_to_string(file(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
+    if !v.is_object() {
+        v = json!({});
+    }
+    let o = v.as_object_mut().unwrap();
+    o.entry("default").or_insert(json!(DEFAULT_THEME));
+    o.entry("hosts").or_insert(json!({}));
+    o.entry("custom").or_insert(json!([]));
+    v
+}
+
+fn online(dir: &Path) -> Vec<Theme> {
+    let rows: Vec<Vec<String>> = fs::read_to_string(online_file(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    rows.iter().filter_map(|r| from_row(r)).collect()
+}
+
+/// 이름으로 테마를 찾는다. 내 테마, 기본 목록, 온라인 목록 순. 없으면 기본 테마
+pub fn find(cfg: &Value, dir: &Path, name: &str) -> Theme {
+    if let Some(a) = cfg["custom"].as_array() {
+        for c in a {
+            if st(c, "name") == name {
+                if let Ok(t) = custom_from_value(c) {
+                    return t;
+                }
+            }
+        }
+    }
+    let b = builtins();
+    if let Some(t) = b.iter().find(|t| t.name == name) {
+        return t.clone();
+    }
+    if let Some(t) = online(dir).into_iter().find(|t| t.name == name) {
+        return t;
+    }
+    b.into_iter().find(|t| t.name == DEFAULT_THEME).expect("기본 테마")
+}
+
+/// 화면으로 돌려줄 값
+pub fn value(dir: &Path) -> Value {
+    let mut v = load(dir);
+    let rows: Vec<Vec<String>> = fs::read_to_string(online_file(dir)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    v["online"] = json!(rows);
+    v["applied"] = json!(target_name());
+    v["apply"] = json!(if cfg!(windows) {
+        "Windows Terminal 에 호스트마다 「Claudy · 호스트」 프로필을 만듭니다"
+    } else if cfg!(target_os = "macos") {
+        "터미널 앱용 호스트별 프로필 파일을 만듭니다"
+    } else {
+        "이 운영체제에는 아직 적용하지 않습니다"
+    });
+    v
+}
+
+pub fn target_name() -> &'static str {
+    if cfg!(windows) { "Windows Terminal" } else if cfg!(target_os = "macos") { "터미널 앱" } else { "적용 안 함" }
+}
+
+/// 화면이 보낸 일부 값(default, hosts, custom)을 검사해 합치고 저장한다
+pub fn set(dir: &Path, patch: &Value, hosts: &[Host]) -> Result<Value, String> {
+    let mut cfg = load(dir);
+    if let Some(d) = patch.get("default").and_then(Value::as_str) {
+        cfg["default"] = json!(d.trim());
+    }
+    if let Some(c) = patch.get("custom").and_then(Value::as_array) {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for x in c {
+            let t = custom_from_value(x)?;
+            if !seen.insert(t.name.clone()) {
+                return Err(format!("같은 이름의 테마가 있습니다: {}", t.name));
+            }
+            out.push(x.clone());
+        }
+        cfg["custom"] = json!(out);
+    }
+    if let Some(h) = patch.get("hosts").and_then(Value::as_object) {
+        let mut m = serde_json::Map::new();
+        for (k, v) in h {
+            if let Some(s) = v.as_str().filter(|s| !s.trim().is_empty()) {
+                m.insert(k.clone(), json!(s.trim()));
+            }
+        }
+        cfg["hosts"] = Value::Object(m);
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = file(dir).with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, file(dir)).map_err(|e| e.to_string())?;
+    let mut v = value(dir);
+    if let Err(e) = apply(dir, &cfg, hosts) {
+        v["error"] = json!(e);
+    }
+    Ok(v)
+}
+
+/// 호스트에 쓸 테마
+pub fn theme_for(cfg: &Value, dir: &Path, host: &str) -> Theme {
+    let name = cfg["hosts"].get(host).and_then(Value::as_str).unwrap_or_else(|| cfg["default"].as_str().unwrap_or(DEFAULT_THEME)).to_string();
+    find(cfg, dir, &name)
+}
+
+/// 고른 배경 그림을 데이터 폴더로 복사한다(원본을 옮기거나 지워도 테마가 깨지지 않게)
+pub fn import_bg(dir: &Path, src: &Path) -> Result<String, String> {
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !["png", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext.as_str()) {
+        return Err("그림 파일(png, jpg, gif, bmp, webp)을 골라 주세요.".into());
+    }
+    let data = fs::read(src).map_err(|e| format!("그림을 읽지 못했습니다: {e}"))?;
+    if data.len() > 20 * 1024 * 1024 {
+        return Err("20MB 보다 작은 그림을 골라 주세요.".into());
+    }
+    let name = format!("{:016x}.{ext}", fnv(&data));
+    let d = bg_dir(dir);
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let p = d.join(&name);
+    if !p.exists() {
+        fs::write(&p, &data).map_err(|e| e.to_string())?;
+    }
+    Ok(name)
+}
+
+/// 배경 그림 이름(bg 폴더 안 파일 이름)만 허용한다
+pub fn bg_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+        return None;
+    }
+    let p = bg_dir(dir).join(name);
+    p.is_file().then_some(p)
+}
+
+fn fnv(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for x in b {
+        h ^= *x as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// 이름으로 늘 같은 GUID 를 만든다(Windows Terminal 프로필 식별용)
+pub fn guid(name: &str) -> String {
+    let a = fnv(format!("claudy-terminal-a:{name}").as_bytes());
+    let b = fnv(format!("claudy-terminal-b:{name}").as_bytes());
+    format!(
+        "{{{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}}}",
+        (a >> 32) as u32,
+        (a >> 16) as u16,
+        (a as u16) & 0x0fff,
+        ((b >> 48) as u16 & 0x3fff) | 0x8000,
+        b & 0xffff_ffff_ffff
+    )
+}
+
+fn quote(s: &str) -> String {
+    if s.contains([' ', '"']) { format!("\"{}\"", s.replace('"', "\\\"")) } else { s.to_string() }
+}
+
+/// 호스트에 접속하는 명령줄. 이 PC 는 셸, ssh 는 대화형 ssh
+pub fn command_line(h: &Host) -> String {
+    if h.kind.trim() != "ssh" {
+        let sh = h.shell.trim();
+        return match sh {
+            "cmd" => "cmd.exe".into(),
+            "pwsh" => "pwsh.exe -NoLogo".into(),
+            "powershell" | "" if cfg!(windows) => "powershell.exe -NoLogo".into(),
+            "" => String::new(),
+            other => other.to_string(),
+        };
+    }
+    let mut a = vec!["ssh".to_string()];
+    let ro = crate::proc::route_opts(h);
+    let mut i = 0;
+    while i + 1 < ro.len() {
+        a.push(ro[i].clone());
+        a.push(quote(&ro[i + 1]));
+        i += 2;
+    }
+    let port = h.port.trim();
+    if !port.is_empty() && port != "22" {
+        a.push("-p".into());
+        a.push(port.into());
+    }
+    let id = h.identity_file.trim();
+    if !id.is_empty() {
+        a.push("-i".into());
+        a.push(quote(id));
+    }
+    a.push(format!("{}@{}", h.user.trim(), h.host.trim()));
+    a.join(" ")
+}
+
+/// Windows Terminal 조각 설정 내용
+pub fn wt_fragment(cfg: &Value, dir: &Path, hosts: &[Host]) -> Value {
+    let mut schemes: BTreeMap<String, Value> = BTreeMap::new();
+    let mut profiles = Vec::new();
+    for h in hosts {
+        let t = theme_for(cfg, dir, &h.name);
+        let sname = format!("{PREFIX}{}", t.name);
+        let mut s = serde_json::Map::new();
+        s.insert("name".into(), json!(sname));
+        for (k, c) in KEYS.iter().zip(&t.colors) {
+            s.insert((*k).into(), json!(c));
+        }
+        schemes.insert(sname.clone(), Value::Object(s));
+        let mut p = json!({
+            "name": format!("{PREFIX}{}", h.name),
+            "guid": guid(&h.name),
+            "commandline": command_line(h),
+            "colorScheme": sname,
+            "font": {"face": if t.font.is_empty() { default_font().to_string() } else { t.font.clone() }, "size": if t.size == 0 { default_size() } else { t.size }},
+            "opacity": t.opacity,
+            "useAcrylic": false,
+            "hidden": false,
+        });
+        if let Some(bp) = bg_path(dir, &t.bg_image) {
+            p["backgroundImage"] = json!(bp.display().to_string());
+            p["backgroundImageOpacity"] = json!((t.bg_opacity as f64) / 100.0);
+            p["backgroundImageStretchMode"] = json!(t.bg_stretch);
+            p["backgroundImageAlignment"] = json!(t.bg_align);
+        }
+        profiles.push(p);
+    }
+    json!({"$help": "Claudy 설정 앱이 만든 파일입니다. Claudy 의 「터미널」 화면에서 고칩니다.", "profiles": profiles, "schemes": schemes.into_values().collect::<Vec<_>>()})
+}
+
+fn wt_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Microsoft").join("Windows Terminal").join("Fragments").join("Claudy"))
+}
+
+/// macOS 프로필 파일 폴더
+pub fn mac_dir(dir: &Path) -> PathBuf {
+    dir.join("terminal").join("mac")
+}
+
+pub fn safe_name(s: &str) -> String {
+    s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '.' || c == '_' { c } else { '_' }).collect()
+}
+
+/// 터미널 프로그램에 적용
+pub fn apply(dir: &Path, cfg: &Value, hosts: &[Host]) -> Result<(), String> {
+    if cfg!(windows) {
+        let Some(d) = wt_dir() else { return Err("LOCALAPPDATA 를 찾지 못했습니다".into()) };
+        fs::create_dir_all(&d).map_err(|e| format!("Windows Terminal 설정 폴더를 만들지 못했습니다: {e}"))?;
+        let body = serde_json::to_string_pretty(&wt_fragment(cfg, dir, hosts)).unwrap();
+        fs::write(d.join("claudy.json"), body).map_err(|e| format!("Windows Terminal 설정을 쓰지 못했습니다: {e}"))?;
+        Ok(())
+    } else if cfg!(target_os = "macos") {
+        let spec: Vec<Value> = hosts
+            .iter()
+            .map(|h| {
+                let t = theme_for(cfg, dir, &h.name);
+                json!({
+                    "file": mac_dir(dir).join(format!("{}.terminal", safe_name(&h.name))).display().to_string(),
+                    "name": format!("{PREFIX}{}", h.name),
+                    "command": command_line(h),
+                    "colors": t.colors,
+                    "font": if t.font.is_empty() { default_font().to_string() } else { t.font.clone() },
+                    "size": if t.size == 0 { default_size() } else { t.size },
+                    "opacity": t.opacity,
+                })
+            })
+            .collect();
+        fs::create_dir_all(mac_dir(dir)).map_err(|e| e.to_string())?;
+        let sp = mac_dir(dir).join("spec.json");
+        fs::write(&sp, serde_json::to_string(&spec).unwrap()).map_err(|e| e.to_string())?;
+        let js = mac_dir(dir).join("make.js");
+        fs::write(&js, MAC_JS).map_err(|e| e.to_string())?;
+        let out = std::process::Command::new("/usr/bin/osascript").arg("-l").arg("JavaScript").arg(&js).arg(&sp).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("터미널 앱 프로필을 만들지 못했습니다: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+/// 호스트 터미널 열기
+pub fn open(dir: &Path, h: &Host) -> Result<(), String> {
+    if cfg!(windows) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let r = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "wt.exe", "-p"])
+                .arg(format!("{PREFIX}{}", h.name))
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            return r.map(|_| ()).map_err(|e| format!("Windows Terminal 을 열지 못했습니다: {e}"));
+        }
+        #[allow(unreachable_code)]
+        Ok(())
+    } else if cfg!(target_os = "macos") {
+        let f = mac_dir(dir).join(format!("{}.terminal", safe_name(&h.name)));
+        if !f.is_file() {
+            return Err("프로필 파일이 없습니다. 테마를 한 번 고르면 만들어집니다".into());
+        }
+        std::process::Command::new("/usr/bin/open").arg("-a").arg("Terminal").arg(&f).spawn().map(|_| ()).map_err(|e| e.to_string())
+    } else {
+        Err("이 운영체제에서는 아직 터미널 열기를 지원하지 않습니다".into())
+    }
+}
+
+/// 온라인 목록 받기. GitHub 저장소의 Windows Terminal 용 구성표를 curl 로 한꺼번에 받는다.
+/// 허가가 확인되지 않은 구성표도 들어 있으므로 사용자가 직접 받은 것으로 두고, 배포본에는 넣지 않는다.
+pub fn fetch_online(dir: &Path) -> Result<usize, String> {
+    const REPO: &str = "mbadolato/iTerm2-Color-Schemes";
+    let tmp = dir.join("terminal").join("dl");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let tree = curl(&[&format!("https://api.github.com/repos/{REPO}/git/trees/master?recursive=1")])?;
+    let tv: Value = serde_json::from_slice(&tree).map_err(|_| "목록을 읽지 못했습니다".to_string())?;
+    let have: std::collections::HashSet<String> = builtins().into_iter().map(|t| t.name).collect();
+    let mut cfgf = String::new();
+    let mut n = 0;
+    for e in tv["tree"].as_array().cloned().unwrap_or_default() {
+        let p = e["path"].as_str().unwrap_or("");
+        let Some(file) = p.strip_prefix("windowsterminal/") else { continue };
+        let Some(stem) = file.strip_suffix(".json") else { continue };
+        if have.contains(stem) || file.contains('/') {
+            continue;
+        }
+        let url = format!("https://raw.githubusercontent.com/{REPO}/master/windowsterminal/{}", pct(file));
+        cfgf.push_str(&format!("url = \"{url}\"\noutput = \"{}\"\n", tmp.join(format!("{n}.json")).display().to_string().replace('\\', "/")));
+        n += 1;
+    }
+    if n == 0 {
+        return Err("받을 구성표가 없습니다".into());
+    }
+    let cf = tmp.join("list.txt");
+    fs::write(&cf, cfgf).map_err(|e| e.to_string())?;
+    let cfs = cf.display().to_string();
+    let _ = curl(&["--parallel", "--parallel-max", "16", "-K", &cfs]);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for i in 0..n {
+        let Ok(s) = fs::read_to_string(tmp.join(format!("{i}.json"))) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&s) else { continue };
+        let mut r = vec![v["name"].as_str().unwrap_or("").to_string()];
+        for k in KEYS {
+            r.push(v[k].as_str().unwrap_or("").trim_start_matches('#').to_lowercase());
+        }
+        if !r[0].is_empty() && r[1..].iter().all(|c| c.len() == 6 && c.chars().all(|x| x.is_ascii_hexdigit())) {
+            rows.push(r);
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+    rows.sort_by_key(|r| r[0].to_lowercase());
+    rows.dedup_by(|a, b| a[0] == b[0]);
+    fs::write(online_file(dir), serde_json::to_string(&rows).unwrap()).map_err(|e| e.to_string())?;
+    Ok(rows.len())
+}
+
+fn pct(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut c = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    c.args(["-sSL", "--fail", "--max-time", "180", "-A", "Claudy"]).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let o = c.output().map_err(|e| format!("curl 을 실행하지 못했습니다: {e}"))?;
+    if !o.status.success() && o.stdout.is_empty() {
+        return Err(format!("내려받지 못했습니다: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    Ok(o.stdout)
+}
+
+/// macOS 터미널 앱 프로필(.terminal) 생성기. NSColor·NSFont 를 NSKeyedArchiver 로 넣어야 해서 JXA 로 만든다
+const MAC_JS: &str = r#"ObjC.import('Foundation');ObjC.import('AppKit');
+function run(argv){
+ const spec=JSON.parse($.NSString.stringWithContentsOfFileEncodingError(argv[0],$.NSUTF8StringEncoding,null).js);
+ const K=['BackgroundColor','TextColor','CursorColor','SelectionColor','ANSIBlackColor','ANSIRedColor','ANSIGreenColor','ANSIYellowColor','ANSIBlueColor','ANSIMagentaColor','ANSICyanColor','ANSIWhiteColor','ANSIBrightBlackColor','ANSIBrightRedColor','ANSIBrightGreenColor','ANSIBrightYellowColor','ANSIBrightBlueColor','ANSIBrightMagentaColor','ANSIBrightCyanColor','ANSIBrightWhiteColor'];
+ const arch=o=>$.NSKeyedArchiver.archivedDataWithRootObjectRequiringSecureCodingError(o,false,null);
+ spec.forEach(s=>{
+  const d=$.NSMutableDictionary.dictionary;
+  s.colors.forEach((h,i)=>{const n=parseInt(h.slice(1),16);const a=i===0?s.opacity/100:1;
+   d.setObjectForKey(arch($.NSColor.colorWithSRGBRedGreenBlueAlpha((n>>16&255)/255,(n>>8&255)/255,(n&255)/255,a)),K[i]);});
+  let f=$.NSFont.fontWithNameSize(s.font,s.size);if(f.isNil())f=$.NSFont.monospacedSystemFontOfSizeWeight(s.size,0);
+  d.setObjectForKey(arch(f),'Font');
+  d.setObjectForKey(s.name,'name');d.setObjectForKey('Window Settings','type');d.setObjectForKey('2.07','ProfileCurrentVersion');
+  if(s.command){d.setObjectForKey(s.command,'CommandString');d.setObjectForKey(true,'RunCommandAsShell');}
+  d.writeToFileAtomically(s.file,true);
+ });
+ return 'ok '+spec.length;
+}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(name: &str, kind: &str) -> Host {
+        let mut h = Host::default();
+        h.name = name.into();
+        h.kind = kind.into();
+        h.user = "u".into();
+        h.host = "example.com".into();
+        h.port = "2222".into();
+        h
+    }
+
+    #[test]
+    fn builtins_load() {
+        let b = builtins();
+        assert!(b.len() >= 260, "{}", b.len());
+        assert!(b.iter().any(|t| t.name == DEFAULT_THEME));
+        assert!(b.iter().all(|t| t.colors.len() == 20 && t.colors.iter().all(|c| hex_ok(c))));
+    }
+
+    #[test]
+    fn guid_is_stable_and_valid() {
+        let g = guid("winpc");
+        assert_eq!(g, guid("winpc"));
+        assert_ne!(g, guid("this-pc"));
+        assert_eq!(g.len(), 38);
+        assert_eq!(&g[15..16], "4");
+    }
+
+    #[test]
+    fn set_validates_and_fragment_uses_host_theme() {
+        let d = std::env::temp_dir().join(format!("claudy-term-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let mut c = json!({"name": "내 테마", "font": "D2Coding", "size": 14, "opacity": 90});
+        for (k, col) in KEYS.iter().zip(builtins()[0].colors.iter()) {
+            c[*k] = json!(col);
+        }
+        let hosts = vec![host("srv", "ssh"), host("this-pc", "local")];
+        let bad = json!({"custom": [json!({"name": "x", "background": "red"})]});
+        assert!(set(&d, &bad, &[]).is_err());
+        let v = set(&d, &json!({"custom": [c], "hosts": {"srv": "내 테마", "this-pc": ""}}), &[]).unwrap();
+        assert_eq!(v["hosts"]["srv"], "내 테마");
+        assert!(v["hosts"].get("this-pc").is_none());
+        let cfg = load(&d);
+        let f = wt_fragment(&cfg, &d, &hosts);
+        let p = &f["profiles"][0];
+        assert_eq!(p["name"], "Claudy · srv");
+        assert_eq!(p["colorScheme"], "Claudy · 내 테마");
+        assert_eq!(p["font"]["face"], "D2Coding");
+        assert_eq!(p["opacity"], 90);
+        assert!(p["commandline"].as_str().unwrap().starts_with("ssh -p 2222 u@example.com"));
+        assert_eq!(f["profiles"][1]["colorScheme"], format!("Claudy · {DEFAULT_THEME}"));
+        assert_eq!(f["schemes"].as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bg_import_and_path_guard() {
+        let d = std::env::temp_dir().join(format!("claudy-termbg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let src = d.join("a.png");
+        fs::write(&src, b"\x89PNG....").unwrap();
+        let n = import_bg(&d, &src).unwrap();
+        assert!(bg_path(&d, &n).is_some());
+        assert!(bg_path(&d, "../terminal.json").is_none());
+        assert!(import_bg(&d, &d.join("x.txt")).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+}

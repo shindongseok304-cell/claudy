@@ -27,6 +27,7 @@ use claudy_manager::paths;
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
 const FONT_SEMIBOLD: &[u8] = include_bytes!("../ui/fonts/Pretendard-SemiBold.woff2");
+const THEMES_JS: &str = include_str!("../ui/themes.js");
 
 const CLIENT_W: f64 = 720.0;
 const CLIENT_H: f64 = 520.0;
@@ -48,7 +49,7 @@ struct TrayMenu {
 }
 
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open")
 }
 
 fn reply_text(r: Result<Value, String>) -> String {
@@ -99,6 +100,17 @@ fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/" | "/index.html" => ("text/html; charset=utf-8", Cow::Borrowed(INDEX_HTML.as_bytes())),
         "/fonts/Pretendard-Regular.woff2" => ("font/woff2", Cow::Borrowed(FONT_REGULAR)),
         "/fonts/Pretendard-SemiBold.woff2" => ("font/woff2", Cow::Borrowed(FONT_SEMIBOLD)),
+        "/themes.js" => ("text/javascript; charset=utf-8", Cow::Borrowed(THEMES_JS.as_bytes())),
+        p if p.starts_with("/bg/") => {
+            let dir = claudy_manager::paths::home_dir().join(".claudy");
+            match claudy_manager::terminal::bg_path(&dir, &p[4..]).and_then(|f| std::fs::read(f).ok()) {
+                Some(b) => {
+                    let mime = if p.ends_with(".png") { "image/png" } else if p.ends_with(".gif") { "image/gif" } else if p.ends_with(".webp") { "image/webp" } else if p.ends_with(".bmp") { "image/bmp" } else { "image/jpeg" };
+                    (mime, Cow::Owned(b))
+                }
+                None => return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap(),
+            }
+        }
         _ => return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap(),
     };
     Response::builder().header("Content-Type", mime).header("Cache-Control", "no-store").body(body).unwrap()
