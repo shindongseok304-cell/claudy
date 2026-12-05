@@ -111,6 +111,93 @@ pub fn custom_from_value(v: &Value) -> Result<Theme, String> {
     })
 }
 
+/// 호스트별 터미널 접속 설정(PuTTY 의 Terminal·Window·Connection·SSH·Tunnels 에 해당). 터미널로 접속할 때만 쓰고 Claudy 서버의 원격 실행에는 쓰지 않는다
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HostOpts {
+    pub history: u32,
+    pub cursor: String,
+    pub bell: String,
+    pub close: String,
+    pub keepalive: u32,
+    pub compress: bool,
+    pub proxy_type: String,
+    pub proxy: String,
+    pub agent: bool,
+    pub x11: bool,
+    /// (종류 L·R·D, 받을 포트 또는 주소:포트, 목적지 주소:포트. D 는 비움)
+    pub forwards: Vec<(String, String, String)>,
+    pub env: Vec<(String, String)>,
+    pub log: bool,
+}
+
+fn port_ok(s: &str) -> bool {
+    let p = s.rsplit(':').next().unwrap_or("");
+    p.parse::<u32>().map(|n| (1..=65535).contains(&n)).unwrap_or(false) && !s.contains([' ', '"', '\''])
+}
+fn dest_ok(s: &str) -> bool {
+    let mut it = s.rsplitn(2, ':');
+    let port = it.next().unwrap_or("");
+    let host = it.next().unwrap_or("");
+    !host.is_empty() && port.parse::<u32>().map(|n| (1..=65535).contains(&n)).unwrap_or(false) && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_[]:".contains(c))
+}
+
+/// 화면에서 받은 호스트 설정을 검사한다
+pub fn opts_from_value(v: &Value) -> Result<HostOpts, String> {
+    let pick = |k: &str, allowed: &[&str]| -> String {
+        let x = st(v, k);
+        if allowed.contains(&x.as_str()) { x } else { String::new() }
+    };
+    let mut o = HostOpts {
+        history: num(v, "history", 0, 0, 100_000),
+        cursor: pick("cursor", &["bar", "vintage", "underscore", "filledBox", "emptyBox", "doubleUnderscore"]),
+        bell: pick("bell", &["none", "audible", "window", "taskbar", "all"]),
+        close: pick("close", &["always", "graceful", "never"]),
+        keepalive: num(v, "keepalive", 0, 0, 3600),
+        compress: v.get("compress").and_then(Value::as_bool).unwrap_or(false),
+        proxy_type: pick("proxyType", &["socks5", "http"]),
+        proxy: st(v, "proxy"),
+        agent: v.get("agent").and_then(Value::as_bool).unwrap_or(false),
+        x11: v.get("x11").and_then(Value::as_bool).unwrap_or(false),
+        forwards: Vec::new(),
+        env: Vec::new(),
+        log: v.get("log").and_then(Value::as_bool).unwrap_or(false),
+    };
+    if !o.proxy_type.is_empty() && !dest_ok(&o.proxy) {
+        return Err("프록시 주소는 「주소:포트」 로 적어 주세요.".into());
+    }
+    for f in v.get("forwards").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let t = st(&f, "t").to_uppercase();
+        let src = st(&f, "src");
+        let dst = st(&f, "dst");
+        if !["L", "R", "D"].contains(&t.as_str()) || !port_ok(&src) {
+            return Err(format!("포트 전달 「{src}」 의 받을 포트가 올바르지 않습니다."));
+        }
+        if t != "D" && !dest_ok(&dst) {
+            return Err(format!("포트 전달 「{src}」 의 목적지는 「주소:포트」 로 적어 주세요."));
+        }
+        o.forwards.push((t.clone(), src, if t == "D" { String::new() } else { dst }));
+    }
+    for e in v.get("env").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let k = st(&e, "k");
+        let val = st(&e, "v");
+        if k.is_empty() && val.is_empty() {
+            continue;
+        }
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || k.starts_with(|c: char| c.is_ascii_digit()) {
+            return Err(format!("환경 변수 이름 「{k}」 는 영문·숫자·밑줄만 씁니다."));
+        }
+        if val.contains(['"', '\n', '\r']) {
+            return Err(format!("환경 변수 「{k}」 의 값에 큰따옴표나 줄바꿈을 넣을 수 없습니다."));
+        }
+        o.env.push((k, val));
+    }
+    Ok(o)
+}
+
+pub fn opts_for(cfg: &Value, host: &str) -> HostOpts {
+    cfg["hostOpts"].get(host).and_then(|v| opts_from_value(v).ok()).unwrap_or_default()
+}
+
 pub fn file(dir: &Path) -> PathBuf {
     dir.join("terminal.json")
 }
@@ -131,6 +218,7 @@ pub fn load(dir: &Path) -> Value {
     o.entry("default").or_insert(json!(DEFAULT_THEME));
     o.entry("hosts").or_insert(json!({}));
     o.entry("custom").or_insert(json!([]));
+    o.entry("hostOpts").or_insert(json!({}));
     v
 }
 
@@ -207,6 +295,14 @@ pub fn set(dir: &Path, patch: &Value, hosts: &[Host]) -> Result<Value, String> {
         }
         cfg["hosts"] = Value::Object(m);
     }
+    if let Some(h) = patch.get("hostOpts").and_then(Value::as_object) {
+        let mut m = serde_json::Map::new();
+        for (k, v) in h {
+            opts_from_value(v).map_err(|e| format!("{k}: {e}"))?;
+            m.insert(k.clone(), v.clone());
+        }
+        cfg["hostOpts"] = Value::Object(m);
+    }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = file(dir).with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(&cfg).unwrap()).map_err(|e| e.to_string())?;
@@ -282,6 +378,11 @@ fn quote(s: &str) -> String {
 
 /// 호스트에 접속하는 명령줄. 이 PC 는 셸, ssh 는 대화형 ssh
 pub fn command_line(h: &Host) -> String {
+    command_line_with(h, &HostOpts::default())
+}
+
+/// 호스트 설정(연결 유지·압축·전달·환경 변수·프록시)을 넣은 명령줄
+pub fn command_line_with(h: &Host, o: &HostOpts) -> String {
     if h.kind.trim() != "ssh" {
         let sh = h.shell.trim();
         return match sh {
@@ -299,6 +400,34 @@ pub fn command_line(h: &Host) -> String {
         a.push(ro[i].clone());
         a.push(quote(&ro[i + 1]));
         i += 2;
+    }
+    if o.keepalive > 0 {
+        a.push("-o".into());
+        a.push(format!("ServerAliveInterval={}", o.keepalive));
+    }
+    if o.compress {
+        a.push("-C".into());
+    }
+    if o.agent {
+        a.push("-A".into());
+    }
+    if o.x11 {
+        a.push("-X".into());
+    }
+    for (t, src, dst) in &o.forwards {
+        a.push(format!("-{t}"));
+        a.push(if t == "D" { src.clone() } else { format!("{src}:{dst}") });
+    }
+    if !o.env.is_empty() {
+        let pairs: Vec<String> = o.env.iter().map(|(k, v)| if v.contains(' ') { format!("{k}=\"{v}\"") } else { format!("{k}={v}") }).collect();
+        a.push("-o".into());
+        a.push(quote(&format!("SetEnv={}", pairs.join(" "))));
+    }
+    // 프록시: Windows 기본 ssh 에는 프록시 연결 도구가 없어 macOS·Linux 에서만. 경유 호스트가 있으면 경유가 우선
+    if !cfg!(windows) && !o.proxy_type.is_empty() && h.jump_via.is_none() {
+        let x = if o.proxy_type == "http" { "connect" } else { "5" };
+        a.push("-o".into());
+        a.push(quote(&format!("ProxyCommand=nc -X {x} -x {} %h %p", o.proxy)));
     }
     let port = h.port.trim();
     if !port.is_empty() && port != "22" {
@@ -330,13 +459,26 @@ pub fn wt_fragment(cfg: &Value, dir: &Path, hosts: &[Host]) -> Value {
         let mut p = json!({
             "name": format!("{PREFIX}{}", h.name),
             "guid": guid(&h.name),
-            "commandline": command_line(h),
+            "commandline": command_line_with(h, &opts_for(cfg, &h.name)),
             "colorScheme": sname,
             "font": {"face": if t.font.is_empty() { default_font().to_string() } else { t.font.clone() }, "size": if t.size == 0 { default_size() } else { t.size }},
             "opacity": t.opacity,
             "useAcrylic": false,
             "hidden": false,
         });
+        let o = opts_for(cfg, &h.name);
+        if o.history > 0 {
+            p["historySize"] = json!(o.history);
+        }
+        if !o.cursor.is_empty() {
+            p["cursorShape"] = json!(o.cursor);
+        }
+        if !o.bell.is_empty() {
+            p["bellStyle"] = json!(if o.bell == "all" { json!(["audible", "window", "taskbar"]) } else { json!(o.bell) });
+        }
+        if !o.close.is_empty() {
+            p["closeOnExit"] = json!(o.close);
+        }
         if let Some(bp) = bg_path(dir, &t.bg_image) {
             p["backgroundImage"] = json!(bp.display().to_string());
             p["backgroundImageOpacity"] = json!((t.bg_opacity as f64) / 100.0);
@@ -361,6 +503,18 @@ pub fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '.' || c == '_' { c } else { '_' }).collect()
 }
 
+/// macOS 명령. 세션 기록을 켜면 script 로 감싸 <데이터 폴더>/terminal/logs/호스트_날짜.log 에 남긴다
+pub fn mac_command(dir: &Path, h: &Host, o: &HostOpts) -> String {
+    let c = command_line_with(h, o);
+    if !o.log {
+        return c;
+    }
+    let ld = dir.join("terminal").join("logs");
+    let _ = fs::create_dir_all(&ld);
+    let inner = if c.is_empty() { "$SHELL -l".to_string() } else { c };
+    format!("/bin/zsh -c 'script -q \"{}/{}_$(date +%Y%m%d-%H%M%S).log\" {}'", ld.display(), safe_name(&h.name), inner.replace('\'', "'\\''"))
+}
+
 /// 터미널 프로그램에 적용
 pub fn apply(dir: &Path, cfg: &Value, hosts: &[Host]) -> Result<(), String> {
     if cfg!(windows) {
@@ -377,7 +531,8 @@ pub fn apply(dir: &Path, cfg: &Value, hosts: &[Host]) -> Result<(), String> {
                 json!({
                     "file": mac_dir(dir).join(format!("{}.terminal", safe_name(&h.name))).display().to_string(),
                     "name": format!("{PREFIX}{}", h.name),
-                    "command": command_line(h),
+                    "command": mac_command(dir, h, &opts_for(cfg, &h.name)),
+                    "close": match opts_for(cfg, &h.name).close.as_str() { "always" => 0, "never" => 2, "graceful" => 1, _ => -1 },
                     "colors": t.colors,
                     "font": if t.font.is_empty() { default_font().to_string() } else { t.font.clone() },
                     "size": if t.size == 0 { default_size() } else { t.size },
@@ -509,6 +664,7 @@ function run(argv){
   d.setObjectForKey(arch(f),'Font');
   d.setObjectForKey(s.name,'name');d.setObjectForKey('Window Settings','type');d.setObjectForKey('2.07','ProfileCurrentVersion');
   if(s.command){d.setObjectForKey(s.command,'CommandString');d.setObjectForKey(true,'RunCommandAsShell');}
+  if(s.close>=0)d.setObjectForKey(s.close,'shellExitAction');
   d.writeToFileAtomically(s.file,true);
  });
  return 'ok '+spec.length;
@@ -569,6 +725,30 @@ mod tests {
         assert!(p["commandline"].as_str().unwrap().starts_with("ssh -p 2222 u@example.com"));
         assert_eq!(f["profiles"][1]["colorScheme"], format!("Claudy · {DEFAULT_THEME}"));
         assert_eq!(f["schemes"].as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn host_opts_to_command_and_profile() {
+        let d = std::env::temp_dir().join(format!("claudy-termopt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let o = json!({"history": 20000, "cursor": "bar", "bell": "window", "close": "never", "keepalive": 30, "compress": true, "agent": true,
+            "forwards": [{"t": "L", "src": "8080", "dst": "localhost:80"}, {"t": "D", "src": "1080"}], "env": [{"k": "LANG", "v": "ko_KR.UTF-8"}]});
+        assert!(set(&d, &json!({"hostOpts": {"srv": {"forwards": [{"t": "L", "src": "x", "dst": "a:1"}]}}}), &[]).is_err());
+        assert!(set(&d, &json!({"hostOpts": {"srv": {"env": [{"k": "1A", "v": "x"}]}}}), &[]).is_err());
+        set(&d, &json!({"hostOpts": {"srv": o}}), &[]).unwrap();
+        let cfg = load(&d);
+        let h = host("srv", "ssh");
+        let c = command_line_with(&h, &opts_for(&cfg, "srv"));
+        for part in ["-o ServerAliveInterval=30", " -C", " -A", "-L 8080:localhost:80", "-D 1080", "SetEnv=LANG=ko_KR.UTF-8", "u@example.com"] {
+            assert!(c.contains(part), "{c} / {part}");
+        }
+        let f = wt_fragment(&cfg, &d, &[h]);
+        let p = &f["profiles"][0];
+        assert_eq!(p["historySize"], 20000);
+        assert_eq!(p["cursorShape"], "bar");
+        assert_eq!(p["bellStyle"], "window");
+        assert_eq!(p["closeOnExit"], "never");
         let _ = fs::remove_dir_all(&d);
     }
 

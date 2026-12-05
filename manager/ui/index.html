@@ -240,6 +240,28 @@ input,.logbox,.cmd,.rowerr,.note{user-select:text;-webkit-user-select:text}
 .agrid button.on::after{background:var(--acc);opacity:1;width:7px;height:7px}
 .thumb{width:32px;height:32px;border-radius:6px;background-size:cover;background-position:center;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);flex:none}
 .agrid button.on{background:var(--acc)}
+.hhead{display:flex;gap:16px;align-items:center;margin-bottom:20px}
+.hhead .tprev{width:200px;height:86px;flex:none}
+.hinfo{display:flex;flex-direction:column;gap:2px;align-items:flex-start;min-width:0}
+.hinfo .hn{font-size:17px;font-weight:600;line-height:22px}
+.hinfo .hd{font-size:12px;color:var(--sub);margin-bottom:8px}
+.fbadge{width:22px;height:22px;border-radius:6px;background:var(--seg);font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;flex:none;color:var(--sub)}
+.row.fadd{gap:8px}
+.row.fadd .in.vf{text-align:left;margin-right:0;padding:0 8px}
+.arr{color:var(--sub);font-size:13px}
+.unitin{display:inline-flex;align-items:center;gap:6px}.unitin .num{width:96px;height:24px;border-radius:5px;background:var(--search);text-align:right;padding:0 8px;font-size:13px;border:0;outline:0;color:var(--txt);font-family:inherit;font-variant-numeric:tabular-nums}.unitin .num:focus{box-shadow:0 0 0 3px rgba(0,122,255,.25)}.unitin span{font-size:13px;color:var(--sub);min-width:14px}
+.pmfoot{position:relative;height:30px;display:flex;align-items:center;padding:0 8px;border-top:1px solid var(--sep);background:var(--hover)}
+.kbd{font-size:11px;color:var(--sub);white-space:nowrap}
+.pmbar{display:inline-flex;border-radius:6px;overflow:hidden;box-shadow:var(--mbtnsh,0 0 0 .5px rgba(0,0,0,.14));background:var(--mbtn,var(--btn))}
+.pmbar button{width:26px;height:20px;display:flex;align-items:center;justify-content:center;color:var(--txt)}
+.pmbar button+button{border-left:.5px solid var(--sep)}
+.pmbar button:disabled{opacity:.35}
+.pmbar button:not(:disabled):active{background:var(--hover)}
+.empty.sm{padding:14px var(--pad);font-size:13px}
+.advtg{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--sub);padding:0 var(--pad);margin:0 0 12px;height:24px}
+.advtg:hover{color:var(--txt)}
+.tw{display:inline-flex;transition:transform .18s}.tw.open{transform:rotate(90deg)}
+.seg.dis,.tg.dis,.hsel:disabled{opacity:.38;pointer-events:none;filter:grayscale(1)}
 .lnk{color:var(--acc);font-size:12px}
 .lnk:hover{text-decoration:underline}
 .cred{font-size:12px;line-height:18px;padding:12px var(--pad);columns:2;column-gap:24px;color:var(--sub)}
@@ -259,7 +281,7 @@ input,.logbox,.cmd,.rowerr,.note{user-select:text;-webkit-user-select:text}
 /* 브라우저 단독 시험용 내장 예시 데이터. window.ipc 가 없을 때만 쓰인다. */
 window.__demo=(function(){
   const D={
-    term:{default:'Campbell',hosts:{'winpc':'Dracula'},custom:[],applied:'Windows Terminal',apply:'호스트마다 프로필을 만들어 둡니다'},
+    term:{default:'Campbell',hosts:{'winpc':'Dracula'},custom:[],hostOpts:{},applied:'Windows Terminal',apply:'호스트마다 프로필을 만들어 둡니다'},
     hosts:[
       {name:'this-pc',kind:'local',shell:'powershell',claude:'C:\\Users\\user\\.local\\bin\\claude.exe',workdir:'C:\\Users\\user\\work',host:'',port:'',user:'',identity_file:'',accept_new_host_key:false,claude_permissions:''},
       {name:'pi',kind:'ssh',shell:'',claude:'',workdir:'',host:'server.example.com',port:'22',user:'user',identity_file:'C:\\Users\\user\\.ssh\\id_ed25519',accept_new_host_key:true,claude_permissions:'accept_edits'},
@@ -339,13 +361,13 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.info':()=>({version:'0.6.11',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({version:'0.6.12',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
     'terminal.get':()=>clone(D.term),
     'terminal.open':()=>({ok:true}),'terminal.bg':()=>({name:'demo.png'}),'terminal.fetch':()=>clone(D.term),
-    'terminal.set':a=>{['default','hosts','custom','font','size'].forEach(k=>{if(a[k]!==undefined)D.term[k]=clone(a[k])});return clone(D.term)},
+    'terminal.set':a=>{['default','hosts','custom','font','size','hostOpts'].forEach(k=>{if(a[k]!==undefined)D.term[k]=clone(a[k])});return clone(D.term)},
     'isolation.close_all':()=>({closed:1}),
     'automation.status':()=>({windows:!/Mac/.test(navigator.platform||''),iso:{guard:true,procs:[{pid:4120,exe:'charmap.exe',mode:'숨은 화면'}]},isoLog:['2026-11-20 17:47:54 숨은 화면에 실행 pid 4120 C:\\WINDOWS\\system32\\charmap.exe'],hwpGuard:D.beh.hwpGuard!==false,hwpLog:['2026-11-17 13:03:05 접근 허용 창 자동 승인(모두 허용) C:\\work\\a.hwpx'],deskReady:true,deskRuns:12,tunnelLog:['2026-11-17 09:01:31 터널 시작: tun@example.com:22','2026-11-17 09:01:32 ssh 실행']}),
     'tunnel.status':()=>({state:D.beh.tunnel?'연결됨':'꺼짐',error:'',target:D.beh.tunnel?'tun@example.com:22 → 127.0.0.1:'+(D.beh.tunnelPort||22022):null}),
@@ -522,6 +544,8 @@ const PAGES={
   if(!S.term)return grp('',card(emptyBox('불러오는 중…')));
   if(S.tv==='gallery')return termGallery();
   if(S.tv==='edit')return termEditor();
+  if(S.tv==='host')return termHost();
+  if(S.tv==='hostadv')return termHostAdv();
   if(S.tv==='credits')return grp('색 구성표 출처',card('<div class="cred">'+(window.CLAUDY_THEME_CREDITS||[]).map(c=>'<div><b>'+esc(c[0])+'</b> · '+esc(c[1])+'</div>').join('')+'</div>'),'원본 모음 iTerm2-Color-Schemes (MIT, Copyright Mark Badolato). 각 구성표의 허가는 원작자 표기를 따릅니다');
   return termMain();
  },
@@ -577,12 +601,12 @@ function termMain(){
   const d=findTheme(T.default);
   const hostRows=S.hosts.map(h=>{
     const nm=T.hosts[h.name];const t=nm?findTheme(nm):d;
-    return row(esc(h.name),esc(target(h)),'<span class="val">'+(nm?esc(nm):'기본 테마')+'</span>'+strip(t)+(LINUX?'':'<button class="ib" data-a="topen" data-n="'+esc(h.name)+'" title="터미널 열기" aria-label="'+esc(h.name)+' 터미널 열기">'+ic('terminal',16)+'</button>')+'<span class="chev">'+ic('chev',16)+'</span>','click','data-a="tgal" data-t="host:'+esc(h.name)+'"');
+    return row(esc(h.name),esc(target(h)),'<span class="val">'+(nm?esc(nm):'기본 테마')+'</span>'+strip(t)+(LINUX?'':'<button class="ib" data-a="topen" data-n="'+esc(h.name)+'" title="터미널 열기" aria-label="'+esc(h.name)+' 터미널 열기">'+ic('terminal',16)+'</button>')+'<span class="chev">'+ic('chev',16)+'</span>','click','data-a="thost" data-n="'+esc(h.name)+'"');
   }).join('');
   const mine=T.custom.map((c,i)=>row(esc(c.name),esc(c.base?c.base+' 기반':'')+' · '+esc(themeFont(c))+' '+themeSize(c)+'pt',strip(c)+'<span class="chev">'+ic('chev',16)+'</span>','click','data-a="tedit" data-i="'+i+'"')).join('');
   return grp('기본 테마','<div class="card tcard">'+termPreview(d,true)+
       row('테마','새 호스트와 테마를 따로 정하지 않은 호스트에 씁니다','<span class="val">'+esc(d.name)+'</span><span class="chev">'+ic('chev',16)+'</span>','click','data-a="tgal" data-t="default"')+'</div>')+
-    grp('호스트별 테마',card(hostRows||emptyBox('등록된 호스트가 없습니다')),'터미널을 열면 호스트마다 고른 테마로 표시됩니다')+
+    grp('호스트',card(hostRows||emptyBox('등록된 호스트가 없습니다')),'호스트를 누르면 테마, 스크롤, 연결 유지, 포트 전달 같은 터미널 접속 설정을 고칩니다')+
     grp('내 테마',card(mine+addRow('새 테마…','tnew','plus')),'기존 테마를 복제해 배경, 글자색, 글꼴을 바꿉니다')+
     (T.error?'<div class="msg">'+esc(T.error)+'</div>':'')+grp('',card(row('적용 대상',T.apply||'','<span class="val">'+esc(T.applied||'')+'</span>'))+'<div class="note">색 구성표 '+builtins().length+'종'+(onlines().length?' · 받은 테마 '+onlines().length+'종':'')+' · iTerm2-Color-Schemes 가운데 재배포가 허락된 것 · <button class="lnk" data-a="tcred">출처와 허가 보기</button></div>');
 }
@@ -643,6 +667,59 @@ async function teFlush(){
   if(E.i>=0){const old=L[E.i].name;L[E.i]=f;const H=Object.assign({},S.term.hosts);Object.keys(H).forEach(h=>{if(H[h]===old)H[h]=f.name});
     await termSave({custom:L,hosts:H,default:S.term.default===old?f.name:S.term.default});}
   else{L.push(f);E.i=L.length-1;await termSave({custom:L})}
+}
+
+/* 호스트 터미널 설정(PuTTY 의 Terminal·Window·Connection·SSH·Tunnels 에 해당). 터미널로 접속할 때만 쓴다 */
+const WINOS=!MAC&&!LINUX;const THISPC=MAC?'이 Mac':'이 PC';
+function hostOpts(name){const o=(S.term.hostOpts||{})[name]||{};return Object.assign({history:0,cursor:'',bell:'',close:'',keepalive:0,compress:false,proxyType:'',proxy:'',agent:false,x11:false,forwards:[],env:[],log:false},JSON.parse(JSON.stringify(o)))}
+function sel(key,cur,opts,dis){return '<select class="hsel" data-ho="'+key+'"'+(dis?' disabled':'')+'>'+opts.map(o=>'<option value="'+o[0]+'"'+(o[0]===cur?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>'}
+function hseg(key,cur,opts,dis){return '<div class="seg'+(dis?' dis':'')+'"'+(dis?' aria-disabled="true"':'')+'>'+opts.map(o=>'<button class="'+(!dis&&o[0]===cur?'on':'')+'" data-a="hoseg" data-k="'+key+'" data-v="'+o[0]+'">'+o[1]+'</button>').join('')+'</div>'}
+function htg(key,on,dis){return '<button class="tg'+(on?' on':'')+(dis?' dis':'')+'" data-a="hotg" data-k="'+key+'" role="switch" aria-checked="'+!!on+'"'+(dis?' disabled':'')+'></button>'}
+function hnum(key,v,unit,ph){return '<span class="unitin"><input class="num" data-ho="'+key+'" value="'+(v||'')+'" placeholder="'+ph+'" inputmode="numeric"><span>'+unit+'</span></span>'}
+const FWD={L:['로컬',THISPC+' 의 포트를 원격 쪽 주소로'],R:['원격','원격의 포트를 '+THISPC+' 쪽 주소로'],D:['동적',THISPC+' 에 SOCKS 프록시를 엽니다']};
+function pmbar(kind,canDel){return '<div class="pmfoot"><div class="pmbar"><button data-a="hoplus" data-k="'+kind+'" aria-label="추가">'+ic('plus',12,2)+'</button><button data-a="hominus" data-k="'+kind+'" aria-label="삭제"'+(canDel?'':' disabled')+'>'+ic('minus',12,2)+'</button></div></div>'}
+function termHost(){
+  const H=S.th,o=H.o,h=S.hosts.find(x=>x.name===H.name)||{name:H.name,kind:'ssh'};const ssh=h.kind==='ssh';
+  const T=S.term,nm=T.hosts[H.name];const t=nm?findTheme(nm):findTheme(T.default);
+  const nadv=(o.proxyType?1:0)+(o.agent?1:0)+(o.x11?1:0)+o.forwards.length+o.env.length+(o.log?1:0);
+  return '<div class="hhead">'+termPreview(t,false)+'<div class="hinfo"><div class="hn">'+esc(H.name)+'</div><div class="hd">'+esc(target(h))+'</div>'+(LINUX?'':btn('sec','터미널 열기','topen','data-n="'+esc(H.name)+'"'))+'</div></div>'+
+   (H.err?'<div class="msg" style="margin:-8px 0 12px">'+esc(H.err)+'</div>':'')+
+   grp('',card(row('테마',nm?'':'기본 테마를 따릅니다','<span class="val">'+esc(t.name)+'</span><span class="chev">'+ic('chev',16)+'</span>','click','data-a="tgal" data-t="host:'+esc(H.name)+'"')))+
+   grp('터미널',card(
+     row('스크롤 줄 수','',hnum('history',o.history,'줄','기본값 9001'))+
+     row('종료 시 창','',sel('close',o.close,[['','기본 (정상 종료면 닫기)'],['graceful','정상 종료면 닫기'],['always','항상 닫기'],['never','닫지 않기']]))+
+     row('커서 모양','',sel('cursor',o.cursor,[['','기본 (세로 막대)'],['bar','세로 막대'],['underscore','밑줄'],['doubleUnderscore','이중 밑줄'],['filledBox','채운 블록'],['emptyBox','빈 블록'],['vintage','옛 방식']],MAC))+
+     row('경고음','',sel('bell',o.bell,[['','기본 (소리)'],['none','끔'],['audible','소리'],['window','창 깜박임'],['taskbar','작업 표시줄'],['all','모두']],MAC))),
+     MAC?'커서 모양과 경고음은 macOS 터미널 앱 설정을 따릅니다':'')+
+   (ssh?grp('연결',card(
+     row('연결 유지','끊기지 않도록 주기적으로 신호를 보냅니다. 비우면 사용 안 함',hnum('keepalive',o.keepalive,'초','60'))+
+     row('압축','느린 회선에서 전송량을 줄입니다',htg('compress',o.compress))+
+     row('고급 설정','프록시, 전달, 포트 전달, 환경 변수, 세션 기록','<span class="val">'+(nadv?nadv+'개 사용 중':'')+'</span><span class="chev">'+ic('chev',16)+'</span>','click','data-a="hoadv"'))):'');
+}
+function termHostAdv(){
+  const H=S.th,o=H.o,h=S.hosts.find(x=>x.name===H.name)||{};
+  const fw=o.forwards.map((f,i)=>'<div class="row click'+(H.fsel===i?' sel':'')+'" data-a="hofsel" data-i="'+i+'"><span class="fbadge">'+f.t+'</span><div class="lbl"><div class="t mono">'+esc(f.src)+(f.t==='D'?'':' → '+esc(f.dst))+'</div><div class="d">'+FWD[f.t][1]+'</div></div></div>').join('');
+  const F=H.fnew;
+  const fadd=F?'<div class="row fadd">'+hseg('fnew.t',F.t,[['L','로컬'],['R','원격'],['D','동적']])+'<input class="in vf" data-hf="src" value="'+esc(F.src)+'" placeholder="받을 포트" style="width:96px" spellcheck="false" autocomplete="off">'+(F.t==='D'?'':'<span class="arr">→</span><input class="in vf" data-hf="dst" value="'+esc(F.dst)+'" placeholder="주소:포트" style="flex:1;min-width:120px" spellcheck="false" autocomplete="off">')+'<span class="kbd">Return 추가 · Esc 취소</span></div>':'';
+  const env=o.env.map((e,i)=>'<div class="row click'+(H.esel===i?' sel':'')+'" data-a="hoesel" data-i="'+i+'"><div class="lbl"><div class="t mono">'+esc(e.k)+'<span style="color:var(--sub)"> = </span>'+esc(e.v)+'</div></div></div>').join('');
+  const E=H.enew;
+  const eadd=E?'<div class="row fadd"><input class="in vf" data-he="k" value="'+esc(E.k)+'" placeholder="이름" style="width:140px" spellcheck="false" autocomplete="off"><span class="arr">=</span><input class="in vf" data-he="v" value="'+esc(E.v)+'" placeholder="값" style="flex:1" spellcheck="false" autocomplete="off">'+'<span class="kbd">Return 추가 · Esc 취소</span></div>':'';
+  return grp('프록시',card(row('방식','',hseg('proxyType',o.proxyType,[['','없음'],['socks5','SOCKS5'],['http','HTTP']],WINOS))+
+       (o.proxyType&&!WINOS?row('주소','','<input class="in vf" data-ho="proxy" value="'+esc(o.proxy)+'" placeholder="주소:포트" style="width:200px;text-align:left" spellcheck="false" autocomplete="off">'):'')),
+       WINOS?'Windows 기본 ssh 에는 프록시 연결 도구가 없어 쓸 수 없습니다':(h.jump?'경유 호스트가 있으면 경유가 먼저입니다':''))+
+     grp('전달',card(row('인증 에이전트 전달','원격에서 '+THISPC+' 의 SSH 키로 다른 서버에 접속합니다',htg('agent',o.agent))+row('X11 전달','원격의 그래픽 프로그램 창을 '+THISPC+' 에 띄웁니다',htg('x11',o.x11))),WINOS?'X11 전달은 '+THISPC+' 에 X 서버가 있어야 동작합니다':'')+
+     grp('포트 전달','<div class="card">'+(fw||(F?'':'<div class="empty sm">포트 전달이 없습니다</div>'))+fadd+pmbar('f',H.fsel!=null)+'</div>','로컬은 '+THISPC+' 에서, 원격은 서버에서 포트를 엽니다')+
+     grp('환경 변수','<div class="card">'+(env||(E?'':'<div class="empty sm">환경 변수가 없습니다</div>'))+eadd+pmbar('e',H.esel!=null)+'</div>','서버 sshd 설정의 AcceptEnv 에 있는 이름만 전달됩니다')+
+     grp('세션 기록',card(row('터미널 출력 저장','',htg('log',o.log,WINOS))),WINOS?'Windows Terminal 에는 출력 저장 기능이 없어 쓸 수 없습니다':'Claudy 폴더의 terminal/logs 에 접속마다 파일로 남깁니다');
+}
+let hoT=0;
+function hoSchedule(ms){clearTimeout(hoT);hoT=setTimeout(hoFlush,ms==null?400:ms)}
+async function hoFlush(){
+  clearTimeout(hoT);hoT=0;const H=S.th;if(!H)return;
+  const all=Object.assign({},S.term.hostOpts||{});
+  const o=H.o,empty=!o.history&&!o.cursor&&!o.bell&&!o.close&&!o.keepalive&&!o.compress&&!o.proxyType&&!o.agent&&!o.x11&&!o.forwards.length&&!o.env.length&&!o.log;
+  if(empty)delete all[H.name];else all[H.name]=o;
+  try{await termSave({hostOpts:all});H.err=''}catch(err){H.err=err.message;const v=$('#view');if(v){const top=v.scrollTop;v.innerHTML=termHost();v.scrollTop=top}}
 }
 
 function tunnelCard(){
@@ -748,8 +825,8 @@ function statText(){
 }
 function renderHdr(){
   if(S.tab==='terminal'&&S.tv&&S.tv!=='main'){
-    const t=S.tv==='gallery'?(S.tg.target==='default'?'기본 테마':S.tg.target==='base'?'기반 테마':S.tg.target.slice(5)+' 테마'):S.tv==='edit'?(S.te.f.name||'새 테마'):'출처와 허가';
-    const back=S.tv==='gallery'&&S.tg.target==='base'?'편집':'터미널';
+    const t=S.tv==='gallery'?(S.tg.target==='default'?'기본 테마':S.tg.target==='base'?'기반 테마':S.tg.target.slice(5)+' 테마'):S.tv==='edit'?(S.te.f.name||'새 테마'):S.tv==='host'?'':S.tv==='hostadv'?'고급 설정':'출처와 허가';
+    const back=S.tv==='hostadv'?S.th.name:S.tv==='gallery'&&S.tg.target==='base'?'편집':S.tv==='gallery'&&S.th&&S.tg.target==='host:'+S.th.name?S.th.name:'터미널';
     $('#hdr').className='hdr sub';
     $('#hdr').innerHTML='<button class="back" data-a="tback" aria-label="뒤로">'+ic('left',16,2)+'<span>'+back+'</span></button><h1>'+esc(t)+'</h1><span class="saved" id="saved">'+ic('check',12,2)+'저장됨</span>';
     return;
@@ -920,9 +997,9 @@ document.addEventListener('click',async e=>{
      const n=el.dataset.n,G=S.tg;
      if(G.target==='default'){await termSave({default:n});}
      else if(G.target==='base'){const b=findTheme(n);TK.forEach(k=>S.te.f[k]=b[k]);S.te.f.base=b.name;S.tv='edit';render(true);teSchedule();break}
-     else{const H=Object.assign({},S.term.hosts);if(n)H[G.target.slice(5)]=n;else delete H[G.target.slice(5)];await termSave({hosts:H})}
+     else{const H=Object.assign({},S.term.hosts);if(n)H[G.target.slice(5)]=n;else delete H[G.target.slice(5)];await termSave({hosts:H});if(S.th&&G.target==='host:'+S.th.name){S.tv='host';render();break}}
      render(true);break}
-   case 'tback':if(S.tv==='gallery'&&S.tg.target==='base'){S.tv='edit'}else{if(S.tv==='edit')await teFlush();S.tv='main';S.te=null}render();break;
+   case 'tback':if(S.tv==='hostadv'){await hoFlush();S.tv='host';render();break}if(S.tv==='gallery'&&S.tg.target==='base'){S.tv='edit'}else if(S.tv==='gallery'&&S.th&&S.tg.target==='host:'+S.th.name){S.tv='host'}else{if(S.tv==='host'){await hoFlush();S.th=null}if(S.tv==='edit')await teFlush();S.tv='main';S.te=null}render();break;
    case 'tnew':S.te={i:-1,f:newCustom(S.term.default)};S.tv='edit';render();teSchedule();break;
    case 'tedit':S.te={i:i,f:Object.assign({},S.term.custom[i])};S.tv='edit';render();break;
    case 'tbase':S.tg={target:'base',f:'all',q:'',n:60};S.tv='gallery';render();break;
@@ -938,6 +1015,18 @@ document.addEventListener('click',async e=>{
    case 'tbgclr':S.te.f.bgImage='';render(true);teSchedule();break;
    case 'tbgs':S.te.f.bgStretch=el.dataset.v;render(true);teSchedule();break;
    case 'tbga':S.te.f.bgAlign=el.dataset.v;render(true);teSchedule();break;
+   case 'thost':S.th={name:el.dataset.n,o:hostOpts(el.dataset.n),adv:false};S.tv='host';render();break;
+   case 'hoadv':S.tv='hostadv';S.th.fsel=null;S.th.esel=null;S.th.fnew=null;S.th.enew=null;render();break;
+   case 'hofsel':S.th.fsel=S.th.fsel===i?null:i;render(true);break;
+   case 'hoesel':S.th.esel=S.th.esel===i?null:i;render(true);break;
+   case 'hoplus':if(el.dataset.k==='f')S.th.fnew=S.th.fnew?null:{t:'L',src:'',dst:''};else S.th.enew=S.th.enew?null:{k:'',v:''};render(true);{const n=document.querySelector(el.dataset.k==='f'?'[data-hf="src"]':'[data-he="k"]');if(n)n.focus()}break;
+   case 'hominus':if(el.dataset.k==='f'&&S.th.fsel!=null){S.th.o.forwards.splice(S.th.fsel,1);S.th.fsel=null}else if(el.dataset.k==='e'&&S.th.esel!=null){S.th.o.env.splice(S.th.esel,1);S.th.esel=null}render(true);hoSchedule(0);break;
+   case 'hotg':{if(el.disabled)break;const k=el.dataset.k;S.th.o[k]=!S.th.o[k];render(true);hoSchedule(0);break}
+   case 'hoseg':{if(el.closest('.seg.dis'))break;const k=el.dataset.k,v=el.dataset.v;if(k==='fnew.t'){S.th.fnew=Object.assign({t:'L',src:'',dst:''},S.th.fnew,{t:v})}else{S.th.o[k]=v;hoSchedule(0)}render(true);break}
+   case 'hofadd':{const F=Object.assign({t:'L',src:'',dst:''},S.th.fnew);if(!F.src.trim())break;S.th.o.forwards.push({t:F.t,src:F.src.trim(),dst:F.t==='D'?'':F.dst.trim()});S.th.fnew=null;render(true);hoSchedule(0);break}
+   case 'hofdel':S.th.o.forwards.splice(i,1);render(true);hoSchedule(0);break;
+   case 'hoeadd':{const E=Object.assign({k:'',v:''},S.th.enew);if(!E.k.trim())break;S.th.o.env.push({k:E.k.trim(),v:E.v});S.th.enew=null;render(true);hoSchedule(0);break}
+   case 'hoedel':S.th.o.env.splice(i,1);render(true);hoSchedule(0);break;
    case 'tcred':S.tv='credits';render();break;
    case 'isoClose':{if(confirm('격리 실행 중인 프로그램을 모두 닫습니다. 저장하지 않은 작업은 사라집니다.')){try{await call('isolation.close_all')}catch(err){}await loadTunnel();render(true);flash()}break}
    case 'tg':{
@@ -974,7 +1063,8 @@ async function secSave(list){
 }
 document.addEventListener('change',async e=>{
   const t=e.target;
-  if(t.dataset&&t.dataset.a==='sel'){S.sel=t.value;render(true)}
+  if(t.dataset&&t.dataset.ho&&S.th){const k=t.dataset.ho;S.th.o[k]=(k==='history'||k==='keepalive')?(parseInt(t.value,10)||0):t.value.trim();hoSchedule(0);if(t.tagName==='SELECT')render(true)}
+  else if(t.dataset&&t.dataset.a==='sel'){S.sel=t.value;render(true)}
   else if(t.dataset&&t.dataset.tv){
     const o={};o[t.dataset.tv]=t.value.trim();S.tunErr='';
     try{S.beh=await call('behavior.set',o);flash()}catch(err){S.tunErr=err.message}
@@ -994,7 +1084,9 @@ document.addEventListener('input',e=>{
     if(k==='name'){const h=$('#hdr h1');if(h)h.textContent=t.value||'새 호스트'}
     delete S.tests[S.F.orig||'\u0000new'];
     scheduleSave(450);
-  }else if(t.id==='tq'){S.tg.q=t.value;S.tg.n=60;const g=$('#view');const pos=t.selectionStart;g.innerHTML=termGallery();const n=$('#tq');n.focus();n.setSelectionRange(pos,pos)}
+  }else if(t.dataset&&t.dataset.hf&&S.th){S.th.fnew=Object.assign({t:'L',src:'',dst:''},S.th.fnew);S.th.fnew[t.dataset.hf]=t.value}
+  else if(t.dataset&&t.dataset.he&&S.th){S.th.enew=Object.assign({k:'',v:''},S.th.enew);S.th.enew[t.dataset.he]=t.value}
+  else if(t.id==='tq'){S.tg.q=t.value;S.tg.n=60;const g=$('#view');const pos=t.selectionStart;g.innerHTML=termGallery();const n=$('#tq');n.focus();n.setSelectionRange(pos,pos)}
   else if(t.dataset&&t.dataset.tc&&S.te){S.te.f[t.dataset.tc]=t.value;t.parentNode.style.background=t.value;const h=t.closest('.row')&&t.closest('.row').querySelector('.hex');if(h)h.textContent=t.value.toUpperCase();const p=$('.tsticky');if(p)p.innerHTML=termPreview(S.te.f,true);teSchedule()}
   else if(t.dataset&&t.dataset.tf&&S.te){const k=t.dataset.tf;if(k==='size'){const n=parseInt(t.value,10);if(!(n>=8&&n<=28))return;S.te.f.size=n}else S.te.f[k]=k==='opacity'?+t.value:t.value;if(k==='bgOpacity'){S.te.f.bgOpacity=+t.value;t.style.setProperty('--fill',t.value+'%');const v=t.nextElementSibling;if(v)v.textContent=t.value+'%'}if(k==='opacity'){t.style.setProperty('--fill',((+t.value-40)/60*100)+'%');const v=t.nextElementSibling;if(v)v.textContent=t.value+'%'}if(k==='name'){const h=$('#hdr h1');if(h)h.textContent=t.value||'새 테마'}const p=$('.tsticky');if(p)p.innerHTML=termPreview(S.te.f,true);teSchedule()}
   else if(t.id==='q'){S.logs.q=t.value;clearTimeout(loadLogs.t);loadLogs.t=setTimeout(loadLogs,160)}
@@ -1005,6 +1097,8 @@ document.addEventListener('focusout',e=>{
   if(t.id==='rxnew'&&S.secAdding){setTimeout(()=>{if(S.secAdding&&!document.activeElement.matches('#rxnew')){S.secAdding=false;S.secErr='';render(true)}},120)}
 });
 document.addEventListener('keydown',async e=>{
+  if(S.th&&e.target.dataset&&(e.target.dataset.hf||e.target.dataset.he)){const f=!!e.target.dataset.hf;if(e.key==='Enter'){e.preventDefault();const b=document.createElement('i');b.dataset.a=f?'hofadd':'hoeadd';document.body.appendChild(b);b.click();b.remove();return}if(e.key==='Escape'){if(f)S.th.fnew=null;else S.th.enew=null;render(true);return}}
+  if(S.tv==='hostadv'&&S.th&&(e.key==='Delete'||e.key==='Backspace')&&!/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)){const b=document.querySelector(S.th.fsel!=null?'[data-a="hominus"][data-k="f"]':S.th.esel!=null?'[data-a="hominus"][data-k="e"]':'x');if(b){b.click();e.preventDefault()}}
   if(e.target.id==='rxnew'){
     if(e.key==='Enter'){
       const v=e.target.value.trim();
