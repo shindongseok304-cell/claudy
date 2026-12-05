@@ -361,7 +361,7 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.info':()=>({version:'0.6.12',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({version:'0.6.13',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
@@ -780,6 +780,7 @@ function hostDetail(){
     const sh=MAC?[['zsh','zsh'],['bash','bash'],['sh','sh']]:LINUX?[['bash','bash'],['zsh','zsh'],['sh','sh']]:[['PowerShell','powershell'],['cmd','cmd']];if(!UNIXLIKE&&shellOf(f)==='sh')sh.push(['sh','sh']);
     out+=grp('셸',card(row('사용할 셸','',seg('shell',sh,shellOf(f)))+errRow('shell')),F.isNew?'이름을 적으면 저장됩니다':'');
   }
+  if(!F.isNew)out+=grp('',card(row('터미널 접속 설정',termSummary(F.orig),'<span class="chev">'+ic('chev',16)+'</span>','click','data-a="h2term"')),'터미널로 접속할 때의 테마, 스크롤, 연결 유지, 포트 전달 같은 설정입니다');
   const t=S.tests[F.orig||'\u0000new'];
   out+='<div class="grp">'+card(row('연결 시험','','<span class="ok-msg" id="testmsg">'+testMsg(t)+'</span>'+btn('sec','시험','test',t&&t.state==='run'?'disabled':'')))+
     '<div class="msg'+(t&&t.state==='ok'?' okc':'')+'" id="testnote" style="'+(t&&t.detail?'':'display:none')+'">'+(t?esc(t.detail||''):'')+'</div></div>';
@@ -799,6 +800,18 @@ function hostDetail(){
   out+='<div class="card"><div class="row click center'+(arm?' arm':'')+'" data-a="delhost">'+(arm?'한 번 더 누르면 삭제됩니다':'호스트 삭제…')+'</div></div>'+
        '<div class="msg" id="hostmsg" style="'+(S.hostMsg?'':'display:none')+'">'+esc(S.hostMsg)+'</div>';
   return out;
+}
+function termSummary(name){
+  const T=S.term;if(!T)return '불러오는 중…';
+  const th=T.hosts[name]||T.default,o=(T.hostOpts||{})[name]||{},p=[esc(th)];
+  if(o.keepalive)p.push('연결 유지 '+o.keepalive+'초');
+  if(o.compress)p.push('압축');
+  if(o.forwards&&o.forwards.length)p.push('포트 전달 '+o.forwards.length+'개');
+  if(o.env&&o.env.length)p.push('환경 변수 '+o.env.length+'개');
+  if(o.proxyType)p.push('프록시');
+  if(o.agent)p.push('에이전트 전달');
+  if(o.log)p.push('세션 기록');
+  return p.join(' · ');
 }
 function testMsg(t){
   if(!t)return '';
@@ -826,7 +839,7 @@ function statText(){
 function renderHdr(){
   if(S.tab==='terminal'&&S.tv&&S.tv!=='main'){
     const t=S.tv==='gallery'?(S.tg.target==='default'?'기본 테마':S.tg.target==='base'?'기반 테마':S.tg.target.slice(5)+' 테마'):S.tv==='edit'?(S.te.f.name||'새 테마'):S.tv==='host'?'':S.tv==='hostadv'?'고급 설정':'출처와 허가';
-    const back=S.tv==='hostadv'?S.th.name:S.tv==='gallery'&&S.tg.target==='base'?'편집':S.tv==='gallery'&&S.th&&S.tg.target==='host:'+S.th.name?S.th.name:'터미널';
+    const back=S.tv==='hostadv'?S.th.name:S.tv==='gallery'&&S.tg.target==='base'?'편집':S.tv==='gallery'&&S.th&&S.tg.target==='host:'+S.th.name?S.th.name:S.tv==='host'&&S.th&&S.th.from==='hosts'?'호스트':'터미널';
     $('#hdr').className='hdr sub';
     $('#hdr').innerHTML='<button class="back" data-a="tback" aria-label="뒤로">'+ic('left',16,2)+'<span>'+back+'</span></button><h1>'+esc(t)+'</h1><span class="saved" id="saved">'+ic('check',12,2)+'저장됨</span>';
     return;
@@ -936,7 +949,8 @@ document.addEventListener('click',async e=>{
   const a=el.dataset.a,i=+el.dataset.i;
   try{switch(a){
    case 'tab':if(S.tab===el.dataset.t&&!S.F)break;await enter(el.dataset.t);break;
-   case 'host':S.F=newForm(S.hosts[i],false);S.confirm=null;S.hostMsg='';S.keyInst=null;S.startRun=null;render();break;
+   case 'host':S.F=newForm(S.hosts[i],false);S.confirm=null;S.hostMsg='';S.keyInst=null;S.startRun=null;render();if(!S.term){try{S.term=await call('terminal.get');if(S.F)render(true)}catch(err){}}break;
+   case 'h2term':{const name=S.F.orig;await enter('terminal');S.th={name:name,o:hostOpts(name),from:'hosts'};S.tv='host';render();break}
    case 'back':await leaveDetail();render();break;
    case 'addhost':S.F=newForm({name:'새 호스트',kind:'ssh',shell:'',host:'',port:'22',user:''},true);render();break;
    case 'seg':{
@@ -999,7 +1013,7 @@ document.addEventListener('click',async e=>{
      else if(G.target==='base'){const b=findTheme(n);TK.forEach(k=>S.te.f[k]=b[k]);S.te.f.base=b.name;S.tv='edit';render(true);teSchedule();break}
      else{const H=Object.assign({},S.term.hosts);if(n)H[G.target.slice(5)]=n;else delete H[G.target.slice(5)];await termSave({hosts:H});if(S.th&&G.target==='host:'+S.th.name){S.tv='host';render();break}}
      render(true);break}
-   case 'tback':if(S.tv==='hostadv'){await hoFlush();S.tv='host';render();break}if(S.tv==='gallery'&&S.tg.target==='base'){S.tv='edit'}else if(S.tv==='gallery'&&S.th&&S.tg.target==='host:'+S.th.name){S.tv='host'}else{if(S.tv==='host'){await hoFlush();S.th=null}if(S.tv==='edit')await teFlush();S.tv='main';S.te=null}render();break;
+   case 'tback':if(S.tv==='hostadv'){await hoFlush();S.tv='host';render();break}if(S.tv==='gallery'&&S.tg.target==='base'){S.tv='edit'}else if(S.tv==='gallery'&&S.th&&S.tg.target==='host:'+S.th.name){S.tv='host'}else{if(S.tv==='host'){await hoFlush();const fr=S.th&&S.th.from==='hosts'?S.th.name:null;S.th=null;if(fr){S.tv='main';await enter('hosts');const ix=S.hosts.findIndex(x=>x.name===fr);if(ix>=0){S.F=newForm(S.hosts[ix],false);render()}break}}if(S.tv==='edit')await teFlush();S.tv='main';S.te=null}render();break;
    case 'tnew':S.te={i:-1,f:newCustom(S.term.default)};S.tv='edit';render();teSchedule();break;
    case 'tedit':S.te={i:i,f:Object.assign({},S.term.custom[i])};S.tv='edit';render();break;
    case 'tbase':S.tg={target:'base',f:'all',q:'',n:60};S.tv='gallery';render();break;
