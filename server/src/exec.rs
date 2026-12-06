@@ -59,19 +59,27 @@ pub fn expand_tilde(p: &str) -> String {
 }
 
 /// 이 PC 에서 셸 명령을 실행하는 명세. powershell 은 -EncodedCommand 로 넘겨 인용 문제를 피한다.
+/// 이 길이를 넘는 PowerShell 인코딩 명령은 임시 파일로 넘긴다(명령줄 한도 32,767자, os error 206)
+pub const LONG_CMD: usize = 30_000;
+
 pub fn local_plan(host: &HostCfg, cwd: Option<String>, body: &str) -> Result<Spawnable, String> {
     let cwd = expand_tilde(&cwd.unwrap_or_else(home_string));
     let (program, args): (&str, Vec<String>) = match host.shell_name() {
         "powershell" => {
             let script = format!("$ProgressPreference = 'SilentlyContinue'\ntry {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{}}\n{body}");
-            (
-                "powershell",
-                ["-NoProfile", "-OutputFormat", "Text", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .chain(std::iter::once(ps_encode(&script)))
-                    .collect(),
-            )
+            let enc = ps_encode(&script);
+            let base = ["-NoProfile", "-OutputFormat", "Text", "-NonInteractive", "-ExecutionPolicy", "Bypass"].iter().map(|s| s.to_string());
+            if enc.len() > LONG_CMD {
+                // Windows 명령줄은 32,767자까지다. 긴 스크립트(창 도구 머리말 등)는 임시 .ps1 로 넘기고, 스크립트가 읽힌 뒤 스스로 지운다
+                let f = std::env::temp_dir().join(format!("claudy-{}.ps1", uuid::Uuid::new_v4().simple()));
+                let full = format!("Remove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue\n{script}");
+                let mut bytes = vec![0xEF, 0xBB, 0xBF];
+                bytes.extend_from_slice(full.as_bytes());
+                std::fs::write(&f, bytes).map_err(|e| format!("임시 스크립트를 쓰지 못했다: {e}"))?;
+                ("powershell", base.chain(["-File".to_string(), f.display().to_string()]).collect())
+            } else {
+                ("powershell", base.chain(["-EncodedCommand".to_string(), enc]).collect())
+            }
         }
         "cmd" => ("cmd", vec!["/C".into(), body.to_string()]),
         "sh" => ("sh", vec!["-c".into(), body.to_string()]),
@@ -193,7 +201,7 @@ while (-not (Test-Path "$dir\done")) {{
 RL "본문 시작 $((Get-Content "$dir\started" -EA 0) -join '') 끝 $((Get-Content "$dir\done" -EA 0) -join '') 코드 $((Get-Content "$dir\code" -EA 0) -join '')"
 if ($task) {{ Unregister-ScheduledTask -TaskName $task -Confirm:$false }}
 $strict=New-Object Text.UTF8Encoding $false, $true
-$rd={{ param($f) if (-not (Test-Path $f)) {{ return '' }}; $b=[IO.File]::ReadAllBytes($f); try {{ $strict.GetString($b).TrimStart([char]0xFEFF) }} catch {{ [Text.Encoding]::Default.GetString($b) }} }}
+$rd={{ param($f) if (-not (Test-Path $f)) {{ return '' }}; $b=$null; for ($i=0; $i -lt 3 -and $b -eq $null; $i++) {{ try {{ $fs=New-Object IO.FileStream($f,'Open','Read','ReadWrite,Delete'); $ms=New-Object IO.MemoryStream; $fs.CopyTo($ms); $fs.Dispose(); $b=$ms.ToArray() }} catch {{ Start-Sleep -Milliseconds 200 }} }}; if ($b -eq $null) {{ return '' }}; try {{ $strict.GetString($b).TrimStart([char]0xFEFF) }} catch {{ [Text.Encoding]::Default.GetString($b) }} }}
 [Console]::Out.Write((& $rd "$dir\out.txt"))
 $e=(& $rd "$dir\err.txt"); if ($e) {{ [Console]::Error.Write($e) }}
 $code=[int]((& $rd "$dir\code").Trim())
@@ -434,6 +442,29 @@ async fn read_all<R: AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
 
 /// 실행하고 끝날 때까지 기다린다. 제한 시간을 넘으면 프로세스 트리를 끝내고 timed_out 을 표시한다.
 /// pid 는 wait 전에 미리 받아 둔다. 시간이 넘으면 먼저 taskkill 로 트리를 끝내야 하위 프로세스를 찾을 수 있다.
+/// 이 시간(초)이 지나도 끝나지 않은 명령은 우선순위를 낮춘다
+pub const SLOW_AFTER: u64 = 20;
+
+/// 프로세스 우선순위를 「낮음」(Windows BELOW_NORMAL, Unix nice 10)으로. 이후 만들어지는 자식도 따라간다
+#[cfg(windows)]
+pub fn lower_priority(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION, SetPriorityClass};
+    unsafe {
+        let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if !h.is_null() {
+            SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS);
+            CloseHandle(h);
+        }
+    }
+}
+#[cfg(unix)]
+pub fn lower_priority(pid: u32) {
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, 10);
+    }
+}
+
 pub async fn run(sp: &Spawnable, limit: Duration) -> Result<Captured, String> {
     let started = Instant::now();
     let mut child = spawn_child(sp).map_err(|e| format!("실행 실패 ({}): {e}", sp.program))?;
@@ -441,10 +472,19 @@ pub async fn run(sp: &Spawnable, limit: Duration) -> Result<Captured, String> {
     feed_stdin(&mut child, sp.stdin.as_deref());
     let out_pipe = child.stdout.take();
     let err_pipe = child.stderr.take();
+    // 20초를 넘겨 도는 명령은 우선순위를 낮춘다. 짧은 창 조작 명령이 다른 세션의 무거운 작업에 밀리지 않게 한다
+    let lower = pid.map(|p| tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(SLOW_AFTER)).await;
+        lower_priority(p);
+    }));
     let work = async {
         tokio::join!(read_all(out_pipe), read_all(err_pipe), child.wait())
     };
-    match tokio::time::timeout(limit, work).await {
+    let res = tokio::time::timeout(limit, work).await;
+    if let Some(h) = lower {
+        h.abort();
+    }
+    match res {
         Ok((out, err, status)) => {
             let status = status.map_err(|e| format!("프로세스 대기 중 오류: {e}"))?;
             Ok(Captured {
@@ -658,6 +698,15 @@ mod tests {
         };
         let sp = local_plan(&h, Some("C:\\".into()), "Write-Output hi").unwrap();
         assert_eq!(sp.program, "powershell");
+        // 긴 스크립트는 임시 파일(-File)로 넘기고 그 파일은 실행 첫 줄에서 스스로 지운다
+        let long = "Write-Output x\n".repeat(4000);
+        let lp = local_plan(&h, Some("C:\\".into()), &long).unwrap();
+        let i = lp.args.iter().position(|a| a == "-File").expect("-File");
+        let f = std::path::PathBuf::from(&lp.args[i + 1]);
+        let body = std::fs::read_to_string(&f).unwrap();
+        assert!(body.trim_start_matches('\u{feff}').starts_with("Remove-Item -LiteralPath $PSCommandPath"));
+        assert!(lp.args.iter().all(|a| a.len() < 1000));
+        let _ = std::fs::remove_file(f);
         assert_eq!(&sp.args[0..3], &["-NoProfile", "-OutputFormat", "Text"]);
         assert!(sp.args.iter().any(|s| s == "-EncodedCommand"));
     }

@@ -144,7 +144,7 @@ pub struct RunCommandParams {
     pub cwd: Option<String>,
     /// 제한 시간(초). 기본 120, 최대 1800
     pub timeout_sec: Option<u64>,
-    /// true 면 같은 호스트의 창·화면 조작 호출(window_input, app_open, ego_run 등)과 순서를 맞춰 한 번에 하나씩 실행한다. 창을 메시지로 다루는 스크립트에 쓴다
+    /// true 면 같은 호스트의 창·화면 조작 호출(window_input, app_open, ego_run 등)과 순서를 맞춰 한 번에 하나씩 실행한다. 비우면 명령이나 그 명령이 부르는 .ps1 에 창 조작 함수(user32 등)가 있을 때 자동으로 켠다
     pub queue: Option<bool>,
 }
 
@@ -399,12 +399,15 @@ impl Claudy {
             return err_text(reason);
         }
         let cwd = non_empty(p.cwd.clone()).or_else(|| host.workdir().map(str::to_string));
+        let cwd_for_scan = cwd.clone();
         let plan = match exec::command_plan(host, cwd, &p.command) {
             Ok(pl) => pl,
             Err(e) => return err_text(e),
         };
         let limit = timeout(p.timeout_sec, 120, 1800);
-        let _q = if p.queue.unwrap_or(false) { Some(queue::acquire(&p.host, "run_command").await) } else { None };
+        // queue 를 따로 주지 않으면, 창을 메시지로 다루는 명령·스크립트(user32 등)인지 보고 대기열을 자동으로 쓴다
+        let use_q = p.queue.unwrap_or_else(|| gui_script(host.kind != "ssh", cwd_for_scan.as_deref(), &p.command));
+        let _q = if use_q { Some(queue::acquire(&p.host, "run_command").await) } else { None };
         match exec::run(&plan, limit).await {
             Ok(cap) => {
                 log_audit("run_command", &p.host, &p.command, cap.exit_code, cap.duration_ms, false);
@@ -1515,6 +1518,61 @@ unzip -q w.zip; mkdir mc; unzip -q "Claudy_v{ver}_Windows/claudy-{ver}-windows.m
     Ok((p("mc/server/claudy.exe"), p("mc/manifest.json"), p(&format!("Claudy_v{ver}_Windows/ClaudyManager.exe"))))
 }
 
+/// 창을 메시지로 다루는 코드인지 가리는 낱말(Win32 창 함수)
+fn gui_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"(?i)\b(user32(\.dll)?|SendMessage(Timeout)?[AW]?|PostMessage[AW]?|SetForegroundWindow|keybd_event|SendInput|mouse_event|ClaudyDesk)\b").unwrap())
+}
+fn ps1_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r#""([^"]+\.ps1)"|'([^']+\.ps1)'|([^\s"'`|;&(){}]+\.ps1)\b"#).unwrap())
+}
+
+/// 명령이나 명령이 부르는 .ps1(한 단계 더 불러오는 .ps1 까지)에 창 조작 함수가 있는지. 원격 호스트는 명령 글만 본다
+pub(crate) fn gui_script(local: bool, cwd: Option<&str>, command: &str) -> bool {
+    if gui_re().is_match(command) {
+        return true;
+    }
+    if !local {
+        return false;
+    }
+    let base = cwd.map(|c| std::path::PathBuf::from(exec::expand_tilde(c))).unwrap_or_else(util::home_dir);
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<(std::path::PathBuf, u8)> = Vec::new();
+    let collect = |text: &str, dir: &std::path::Path, depth: u8, todo: &mut Vec<(std::path::PathBuf, u8)>| {
+        for c in ps1_re().captures_iter(text) {
+            let raw = c.get(1).or(c.get(2)).or(c.get(3)).map(|m| m.as_str()).unwrap_or("");
+            let raw = raw.trim_start_matches(".\\").trim_start_matches("./");
+            let raw = raw.replace("$PSScriptRoot\\", "").replace("$PSScriptRoot/", "");
+            if raw.contains('$') || raw.is_empty() {
+                continue;
+            }
+            let pth = std::path::PathBuf::from(&raw);
+            todo.push((if pth.is_absolute() { pth } else { dir.join(pth) }, depth));
+        }
+    };
+    collect(command, &base, 0, &mut todo);
+    while let Some((f, depth)) = todo.pop() {
+        if seen.len() > 20 || !seen.insert(f.clone()) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&f) else { continue };
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&f) else { continue };
+        let text = util::decode_bytes(&bytes);
+        if gui_re().is_match(&text) {
+            return true;
+        }
+        if depth == 0 {
+            let dir = f.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| base.clone());
+            collect(&text, &dir, 1, &mut todo);
+        }
+    }
+    false
+}
+
 async fn run_simple(host: &config::HostCfg, cmd: &str, secs: u64) -> Result<String, String> {
     let plan = exec::command_plan(host, None, cmd)?;
     let cap = exec::run(&plan, Duration::from_secs(secs)).await?;
@@ -1782,5 +1840,29 @@ mod desk_tests {
         w("list", format!("{}\n[ClaudyDesk.D]::ListDesktops()\n'@@JSON'\n[ClaudyDesk.D]::ListWindows(0, $false)\n'@@GUARD'\n{}", desk_head_ps(), DESK_STATUS_PS));
         w("browser", browser_isolate_ps("chrome", "hidden", false));
         w("hidden", app_open_hidden_ps("charmap", &[], 10));
+    }
+}
+
+#[cfg(test)]
+mod gui_scan_tests {
+    use super::gui_script;
+
+    #[test]
+    fn detects_inline_and_script_files() {
+        let d = std::env::temp_dir().join(format!("claudy-gui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("lib")).unwrap();
+        std::fs::write(d.join("lib").join("win.ps1"), "Add-Type @'\n[DllImport(\"user32.dll\")] static extern IntPtr SendMessage();\n'@").unwrap();
+        std::fs::write(d.join("tab.ps1"), ". .\\lib\\win.ps1\n$x=1").unwrap();
+        std::fs::write(d.join("plain.ps1"), "Get-ChildItem").unwrap();
+        let cwd = d.display().to_string();
+        assert!(gui_script(true, Some(&cwd), "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]'"));
+        assert!(!gui_script(true, Some(&cwd), "& .\\plain.ps1 -X 1"));
+        assert!(!gui_script(true, Some(&cwd), "Get-Date"));
+        // tab.ps1 은 lib\\win.ps1 을 불러오고 거기에 user32 가 있다(경로 구분자는 운영체제에 맞춘다)
+        std::fs::write(d.join("tab.ps1"), format!(". \"{}\"\n$x=1", d.join("lib").join("win.ps1").display())).unwrap();
+        assert!(gui_script(true, Some(&cwd), "powershell -File tab.ps1 -Want 결재선"));
+        assert!(!gui_script(false, Some(&cwd), "powershell -File tab.ps1"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

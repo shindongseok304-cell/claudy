@@ -213,6 +213,10 @@ pub fn start(base: &Path, id: &str, host: &str, kind: &str, plan: Spawnable) -> 
             return Err(format!("실행 실패 ({}): {e}", plan.program));
         }
     };
+    // 백그라운드 작업은 처음부터 우선순위를 낮춘다
+    if let Some(p) = child.id() {
+        exec::lower_priority(p);
+    }
     exec::feed_stdin(&mut child, plan.stdin.as_deref());
     status["pid"] = json!(child.id());
     write_status(&spath, &status);

@@ -414,7 +414,8 @@ namespace ClaudyDesk
             var si = new W.STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(W.STARTUPINFO)); si.lpDesktop = "WinSta0\\" + HiddenName;
             var cmd = new StringBuilder("\"" + exe + "\" " + (args ?? ""), 8192);
             W.PROCESS_INFORMATION pi;
-            if (!W.CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi))
+            // CREATE_NEW_CONSOLE: 콘솔 프로그램(powershell 등)이 부모 실행기의 콘솔·출력 파일을 물고 있지 않게 자기 콘솔을 따로 가진다(숨은 화면이라 보이지 않는다)
+            if (!W.CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x00000010, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi))
                 throw new Exception("CreateProcess 실패 " + Marshal.GetLastWin32Error());
             W.CloseHandle(pi.hThread); W.CloseHandle(pi.hProcess);
             AddWatch(pi.dwProcessId, "@hidden");

@@ -361,7 +361,7 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.info':()=>({version:'0.6.13',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({version:'0.6.14',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
@@ -424,7 +424,7 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 const CATS=[
  ['hosts','호스트','#4A7BD0'],['claude','Claude Code','#7C6FC2'],
  null,
- ['ssh','SSH','#3E98A6'],['auth','인증','#C9893F'],['security','보안','#C65D6F'],['terminal','터미널','#3A3A3F'],
+ ['ssh','원격 실행(SSH)','#3E98A6'],['auth','인증','#C9893F'],['security','보안','#C65D6F'],['terminal','터미널','#3A3A3F'],
  null,
  ['logs','실행 기록','#6B7B92'],['jobs','백그라운드 작업','#4E9A68'],['behavior','동작','#8A8D93']
 ];
