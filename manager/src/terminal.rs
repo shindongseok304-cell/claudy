@@ -674,7 +674,7 @@ fn pct(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let mut c = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     c.args(["-sSL", "--fail", "--max-time", "180", "-A", "Claudy"]).args(args);
     #[cfg(windows)]

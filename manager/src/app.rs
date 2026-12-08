@@ -120,7 +120,7 @@ fn pick(owner: isize, cmd: &str, args: &Value) -> Result<Value, String> {
 
 /// 시간이 걸릴 수 있는 명령은 스레드에서 처리한다.
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update")
 }
 
 fn run_command(st: &Shared, owner: isize, cmd: &str, args: &Value) -> String {

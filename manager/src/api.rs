@@ -545,6 +545,30 @@ fn lock(st: &Shared) -> std::sync::MutexGuard<'_, AppState> {
 }
 
 /// 설정 앱이 켜질 때 터미널 설정을 한 번 적용한다(Windows Terminal 프로필·macOS 프로필 파일). 화면을 막지 않게 따로 돈다
+const RELEASES_URL: &str = "https://github.com/shindongseok304-cell/claudy/releases";
+
+fn open_url(url: &str) -> Result<Value, String> {
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("/usr/bin/open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.spawn().map(|_| json!({"opened": true})).map_err(|e| format!("열지 못했습니다: {e}"))
+}
+
 pub fn apply_terminal_bg(st: &Shared) {
     let (dir, hosts) = {
         let s = lock(st);
@@ -626,9 +650,27 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         "logs.day" => cmd_logs_day(&lock(st), args),
         "jobs.list" => cmd_jobs_list(&lock(st)),
         "jobs.log" => cmd_jobs_log(&lock(st), args),
+        "app.update" => {
+            let raw = crate::terminal::curl(&["https://api.github.com/repos/shindongseok304-cell/claudy/releases/latest"])?;
+            let v: Value = serde_json::from_slice(&raw).map_err(|_| "릴리스 정보를 읽지 못했습니다".to_string())?;
+            let latest = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+            if latest.is_empty() {
+                return Err("릴리스 정보를 읽지 못했습니다".into());
+            }
+            let cur = crate::server_version();
+            Ok(json!({"current": cur, "latest": latest, "newer": crate::newer(&latest, cur), "url": v["html_url"].as_str().unwrap_or(RELEASES_URL)}))
+        }
+        "app.open_url" => {
+            let url = arg_str(args, "url");
+            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") {
+                return Err("열 수 없는 주소입니다".into());
+            }
+            open_url(&url)
+        }
         "app.info" => {
             let s = lock(st);
             Ok(json!({
+                "server": crate::server_version(),
                 "version": crate::VERSION,
                 "dataDir": s.dd.dir.display().to_string(),
                 "hostsFile": s.dd.hosts_file().display().to_string(),

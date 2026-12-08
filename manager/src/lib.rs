@@ -19,3 +19,27 @@ pub mod terminal;
 pub mod tunnel;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// 같은 저장소에서 함께 배포하는 서버 판(server/Cargo.toml 의 version)
+pub fn server_version() -> &'static str {
+    const TOML: &str = include_str!("../../server/Cargo.toml");
+    TOML.lines().find_map(|l| l.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"'))).unwrap_or("")
+}
+
+/// 판 번호 비교. a 가 b 보다 새 판이면 true
+pub fn newer(a: &str, b: &str) -> bool {
+    let p = |v: &str| v.trim().trim_start_matches('v').split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    p(a) > p(b)
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn compares_versions() {
+        assert!(super::newer("0.1.46", "0.1.45"));
+        assert!(super::newer("v0.2.0", "0.1.99"));
+        assert!(!super::newer("0.1.45", "0.1.45"));
+        assert!(!super::newer("0.1.9", "0.1.10"));
+        assert!(super::server_version().starts_with("0."));
+    }
+}
