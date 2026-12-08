@@ -656,14 +656,17 @@ impl Claudy {
             log_audit("app_open", &p.host, &p.program, None, 0, true);
             return err_text(reason);
         }
-        let plan = match exec::command_plan(host, None, &body) {
-            Ok(pl) => pl,
-            Err(e) => return err_text(e),
-        };
         let _q = queue::acquire(&p.host, "app_open").await;
-        match exec::run(&plan, Duration::from_secs(wait + 30)).await {
+        match desk_exec(host, &body, Duration::from_secs(wait + 30)).await {
             Ok(cap) => {
                 log_audit("app_open", &p.host, &p.program, cap.exit_code, cap.duration_ms, false);
+                if cap.timed_out {
+                    return err_text(format!(
+                        "[{}] {}초 안에 실행 결과가 오지 않았다. 프로그램이 떴는지는 window_list 로 확인한다(뜨지 않았으면 다시 실행)",
+                        p.host,
+                        wait + 30
+                    ));
+                }
                 ok_text(format_cmd(&p.host, &cap))
             }
             Err(e) => err_text(e),
@@ -911,13 +914,9 @@ impl Claudy {
         } else {
             format!("{LINUX_GUI_ENV}{}", browser_sh(&name, &job, &id))
         };
-        let plan = match exec::command_plan(&host, None, &body) {
-            Ok(pl) => pl,
-            Err(e) => return err_text(e),
-        };
         let limit = timeout(p.timeout_sec, 90, 900);
         let label: String = format!("{name}: {}", script.chars().take(180).collect::<String>());
-        match exec::run(&plan, limit).await {
+        match desk_exec(&host, &body, limit).await {
             Ok(cap) => {
                 log_audit("browser_run", &p.host, &label, cap.exit_code, cap.duration_ms, false);
                 if cap.timed_out {
@@ -1260,12 +1259,33 @@ if ($gm) { $gm.Dispose(); '감시기: 실행 중' } else { '감시기: 꺼짐(�
 $lf=[ClaudyDesk.D]::LogFile; if (Test-Path $lf) { '최근 기록:'; Get-Content $lf -Encoding UTF8 -Tail 8 }"#;
 
 /// 도우미를 올리는 머리말. 원본이 바뀌면 파일 이름(해시)이 바뀌어 다시 컴파일한다
+/// 창 도구 머리말(가벼운 판). 격리 도우미 DLL 이 이미 있으면 불러 쓰고, 없으면 @@NEEDDLL 과 코드 86 으로 끝낸다.
+/// 64KB C# 원본을 매 호출에 싣지 않으려는 것(원본을 실은 88KB 본문은 가끔 원격 실행기 시작 전에 멈췄다, 12.08 실측).
+/// desk_exec 가 86 을 받으면 원본을 실은 머리말(desk_full_head_ps)로 한 번 더 실행해 DLL 을 만든다
 fn desk_head_ps() -> String {
+    format!(
+        r#"$ErrorActionPreference='Stop'
+$T=Join-Path $env:USERPROFILE '.claudy\tools'; New-Item -ItemType Directory -Force $T | Out-Null
+$dll=Join-Path $T 'ClaudyDesk-{hash:08x}.dll'
+if (-not ('ClaudyDesk.D' -as [type])) {{
+  if (-not (Test-Path $dll)) {{ [Console]::Error.WriteLine('@@NEEDDLL'); exit 86 }}
+  Add-Type -Path $dll
+}}"#,
+        hash = desk_hash(),
+    )
+}
+
+fn desk_hash() -> u32 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in DESK_CS.as_bytes() {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
+    (h & 0xffff_ffff) as u32
+}
+
+/// 격리 도우미 C# 원본을 싣고, DLL 이 없으면 컴파일하는 머리말
+fn desk_full_head_ps() -> String {
     format!(
         r#"$ErrorActionPreference='Stop'
 $T=Join-Path $env:USERPROFILE '.claudy\tools'; New-Item -ItemType Directory -Force $T | Out-Null
@@ -1278,7 +1298,7 @@ if (-not ('ClaudyDesk.D' -as [type])) {{
   }}
   Add-Type -Path $dll
 }}"#,
-        hash = (h & 0xffff_ffff) as u32,
+        hash = desk_hash(),
         b64 = util::b64(DESK_CS),
     )
 }
@@ -1596,9 +1616,23 @@ pub(crate) fn gui_script(local: bool, cwd: Option<&str>, command: &str) -> bool 
     false
 }
 
+/// 창 도구 본문 실행. 가벼운 머리말이 DLL 없음(86)으로 끝나면 원본을 실은 머리말로 바꿔 한 번 더 실행한다
+async fn desk_exec(host: &config::HostCfg, body: &str, limit: Duration) -> Result<exec::Captured, String> {
+    let plan = exec::command_plan(host, None, body)?;
+    let cap = exec::run(&plan, limit).await?;
+    let lite = desk_head_ps();
+    if cap.exit_code == Some(86) && cap.stderr.contains("@@NEEDDLL") && body.contains(&lite) {
+        let full = body.replacen(&lite, &desk_full_head_ps(), 1);
+        let plan = exec::command_plan(host, None, &full)?;
+        let mut again = exec::run(&plan, limit).await?;
+        again.duration_ms += cap.duration_ms;
+        return Ok(again);
+    }
+    Ok(cap)
+}
+
 async fn run_simple(host: &config::HostCfg, cmd: &str, secs: u64) -> Result<String, String> {
-    let plan = exec::command_plan(host, None, cmd)?;
-    let cap = exec::run(&plan, Duration::from_secs(secs)).await?;
+    let cap = desk_exec(host, cmd, Duration::from_secs(secs)).await?;
     if cap.timed_out {
         return Err("제한 시간을 넘었다".into());
     }
@@ -1854,11 +1888,24 @@ mod desk_tests {
         assert!(s.contains("감시기: 실행 중"));
     }
 
+    #[test]
+    fn desk_head_is_light_and_swappable() {
+        let lite = desk_head_ps();
+        assert!(lite.len() < 1000, "가벼운 머리말은 C# 원본을 싣지 않는다");
+        assert!(lite.contains("@@NEEDDLL") && lite.contains("exit 86"));
+        let body = app_open_hidden_ps("notepad", &[], 5);
+        assert!(body.starts_with(&lite));
+        let full = body.replacen(&lite, &desk_full_head_ps(), 1);
+        assert!(full.len() > 60_000 && full.contains("Add-Type -TypeDefinition"));
+        assert_eq!(desk_head_ps().contains(&format!("{:08x}", desk_hash())), desk_full_head_ps().contains(&format!("{:08x}", desk_hash())));
+    }
+
     /// CLAUDY_DUMP_PS 폴더가 있으면 PowerShell 본문을 파일로 남긴다(실기 시험용)
     #[test]
     fn dump_ps() {
         let Ok(dir) = std::env::var("CLAUDY_DUMP_PS") else { return };
-        let w = |n: &str, s: String| std::fs::write(format!("{dir}/{n}.ps1"), format!("\u{feff}{s}")).unwrap();
+        // 자동 빌드 시험은 DLL 이 없는 새 PC 에서 돈다. 원본을 실은 머리말로 바꿔 남긴다
+        let w = |n: &str, s: String| std::fs::write(format!("{dir}/{n}.ps1"), format!("\u{feff}{}", s.replacen(&desk_head_ps(), &desk_full_head_ps(), 1))).unwrap();
         w("open", app_open_isolated_ps("charmap", &[], 10, "Claudy 시험"));
         w("list", format!("{}\n[ClaudyDesk.D]::ListDesktops()\n'@@JSON'\n[ClaudyDesk.D]::ListWindows(0, $false)\n'@@GUARD'\n{}", desk_head_ps(), DESK_STATUS_PS));
         w("browser", browser_isolate_ps("chrome", "hidden", false));

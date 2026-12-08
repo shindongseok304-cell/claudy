@@ -147,6 +147,7 @@ aside{width:var(--side-w);flex:none;background:var(--side);border-right:1px soli
 .tgh b{font-weight:600;color:var(--txt)}
 .trow.qw{background:rgba(255,149,0,.06)}.trow.qw .tool{color:var(--sub)}
 .sesq{height:var(--ctl);margin-left:16px;border-radius:6px;background:var(--btn);border:0;outline:0;padding:0 8px;font:inherit;font-size:13px;color:var(--txt);max-width:220px;color-scheme:light dark}
+#logdetail .gt{font-size:12px;margin-bottom:6px}
 .detail .when{margin-top:6px;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
 .bd{display:inline-flex;align-items:center;gap:8px;font-size:12px}
 .empty{padding:32px var(--pad);text-align:center;color:var(--sub);font-size:13px}
@@ -367,7 +368,7 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.info':()=>({version:'0.6.15',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({version:'0.6.16',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},

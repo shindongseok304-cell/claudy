@@ -41,3 +41,21 @@ jobs:
           [ClaudyDesk.D]::ListWindows(0, $false)
           [ClaudyDesk.D]::CloseIsolated(0, $true, 3000)
           "left in watch list: " + [ClaudyDesk.D]::Watched().Count
+      - name: 클립보드 없는 입력과 다시 읽기 확인
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -Path "$env:RUNNER_TEMP\ClaudyDesk.dll"
+          [ClaudyDesk.D]::LaunchHidden("$env:windir\system32\notepad.exe", "", "", 5000)
+          Start-Sleep 2
+          $w = ([ClaudyDesk.D]::ListWindows(0, $false) | ConvertFrom-Json) | Select-Object -First 1
+          if (-not $w) { throw "창 없음" }
+          $h = [IntPtr][int64]([Convert]::ToInt64($w.hwnd.Substring(2), 16))
+          $text = "Claudy 확인 123"
+          [ClaudyDesk.D]::SetText($h, "", 0, 100, 100, $text, $true)
+          $got = [ClaudyDesk.D]::GetText($h, "", 0, 100, 100)
+          $got
+          if (-not $got.EndsWith($text)) { throw "다시 읽은 값이 다르다" }
+          [ClaudyDesk.D]::TypeText($h, 100, 100, " 추가", $true)
+          [ClaudyDesk.D]::CloseIsolated(0, $true, 3000)

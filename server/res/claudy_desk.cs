@@ -550,8 +550,9 @@ namespace ClaudyDesk
         public static string Capture(IntPtr h, string path, int maxWidth)
         {
             Dpi();
-            if (!W.IsWindow(h)) throw new Exception("창 없음");
-            if (IsHidden(h))
+            bool hid = IsHidden(h);
+            if (!hid && !W.IsWindow(h)) throw new Exception("창 없음");
+            if (hid)
             {
                 string res = null; Exception err = null; IntPtr d = Hidden(false);
                 var th = new Thread(delegate () { try { SetThreadDesktop(d); res = CaptureCore(h, path, maxWidth, false); } catch (Exception e) { err = e; } });
@@ -627,6 +628,30 @@ namespace ClaudyDesk
             return root;
         }
 
+        // ---- 숨은 화면의 창은 다른 데스크톱의 스레드에서 IsWindow·메시지가 통하지 않는다(12.08 실측: 새 프로세스에서 IsWindow False, 숨은 화면에 붙인 스레드에서 True).
+        // 창 조작 호출은 대상이 숨은 화면의 창이면 그 화면에 붙인 새 스레드에서 실행한다
+        public delegate string Job();
+        static string OnDesk(IntPtr h, Job f)
+        {
+            if (W.IsWindow(h)) return f();
+            if (!IsHidden(h)) throw new Exception("창 없음");
+            IntPtr d = Hidden(false);
+            string res = null; Exception err = null;
+            var th = new Thread(delegate () { try { if (!SetThreadDesktop(d)) throw new Exception("숨은 화면에 붙지 못했다"); res = f(); } catch (Exception e) { err = e; } });
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start(); th.Join();
+            if (err != null) throw err;
+            return res;
+        }
+        public static string Click(IntPtr h, int x, int y, string button, int count, bool pointer) { return OnDesk(h, delegate () { return ClickCore(h, x, y, button, count, pointer); }); }
+        public static string Scroll(IntPtr h, int x, int y, int notches, bool pointer) { return OnDesk(h, delegate () { return ScrollCore(h, x, y, notches, pointer); }); }
+        public static string TypeText(IntPtr h, int x, int y, string text, bool verify) { return OnDesk(h, delegate () { return TypeTextCore(h, x, y, text, verify); }); }
+        public static string GetText(IntPtr h, string name, int index, int x, int y) { return OnDesk(h, delegate () { return GetTextCore(h, name, index, x, y); }); }
+        public static string SendKey(IntPtr h, int x, int y, string key) { return OnDesk(h, delegate () { return SendKeyCore(h, x, y, key); }); }
+        public static string Elements(IntPtr h, int max) { return OnDesk(h, delegate () { return ElementsCore(h, max); }); }
+        public static string Invoke(IntPtr h, string name, int index, bool pointer) { return OnDesk(h, delegate () { return InvokeCore(h, name, index, pointer); }); }
+        public static string SetText(IntPtr h, string name, int index, int x, int y, string text, bool verify) { return OnDesk(h, delegate () { return SetTextCore(h, name, index, x, y, text, verify); }); }
+
         static IntPtr MakeL(int x, int y) { return new IntPtr((y << 16) | (x & 0xFFFF)); }
 
         /// 창 좌표(x, y)에 있는 가장 깊은 자식 창과 그 창의 클라이언트 좌표
@@ -657,7 +682,7 @@ namespace ClaudyDesk
         }
 
         /// 클릭. button 은 left·right, count 는 1·2
-        public static string Click(IntPtr h, int x, int y, string button, int count, bool pointer)
+        static string ClickCore(IntPtr h, int x, int y, string button, int count, bool pointer)
         {
             IntPtr root = Guarded(h); int cx, cy;
             IntPtr t = ChildAt(root, x, y, out cx, out cy);
@@ -673,7 +698,7 @@ namespace ClaudyDesk
             return string.Format("{0} {1}회 → 0x{2:X} 「{3}」 ({4},{5})", right ? "오른쪽 클릭" : "클릭", count, (long)t, W.Cls(t), cx, cy);
         }
 
-        public static string Scroll(IntPtr h, int x, int y, int notches, bool pointer)
+        static string ScrollCore(IntPtr h, int x, int y, int notches, bool pointer)
         {
             IntPtr root = Guarded(h); int cx, cy;
             IntPtr t = ChildAt(root, x, y, out cx, out cy);
@@ -686,7 +711,7 @@ namespace ClaudyDesk
 
         /// 글자 입력(WM_CHAR). 줄바꿈은 Enter
         /// 클립보드를 쓰지 않는다. verify 면 입력란 값에 넣은 글자가 들어갔는지 다시 읽어 확인한다(최대 3초)
-        public static string TypeText(IntPtr h, int x, int y, string text, bool verify)
+        static string TypeTextCore(IntPtr h, int x, int y, string text, bool verify)
         {
             IntPtr root = Guarded(h); IntPtr t = InputTarget(root, x, y);
             string norm = text.Replace("\r\n", "\n");
@@ -710,10 +735,10 @@ namespace ClaudyDesk
         static string Short(string v) { if (v == null) return "(읽지 못함)"; v = v.Replace("\r", " ").Replace("\n", " "); return v.Length > 200 ? v.Substring(0, 200) + "…" : v; }
 
         /// 입력란 값 읽기. 이름(입력란 앞 이름표 포함), 좌표, 둘 다 없으면 창의 포커스 입력란
-        public static string GetText(IntPtr h, string name, int index, int x, int y)
+        static string GetTextCore(IntPtr h, string name, int index, int x, int y)
         {
             IntPtr root = Guarded(h); IntPtr t; string label;
-            if (!string.IsNullOrEmpty(name)) { var c = FindCtrl(root, name, index, true); t = c.H; label = c.Text.Length > 0 ? c.Text : name; }
+            if (!string.IsNullOrEmpty(name)) { var c = FindCtrl(root, name, index, true); t = c.H; label = name; }
             else { t = InputTarget(root, x, y); label = W.Cls(t); }
             if (W.Cls(t).ToLowerInvariant() == "combobox") { IntPtr ed = W.GetWindow(t, 5); if (ed != IntPtr.Zero) t = ed; }
             string v = W.ReadText(t);
@@ -746,7 +771,7 @@ namespace ClaudyDesk
         }
 
         /// 키 입력. 예 enter, tab, f5, alt+n. ctrl+·shift+ 조합은 메시지 방식에서 수식 키 상태가 전달되지 않아 받지 않는다
-        public static string SendKey(IntPtr h, int x, int y, string key)
+        static string SendKeyCore(IntPtr h, int x, int y, string key)
         {
             IntPtr root = Guarded(h); IntPtr t = InputTarget(root, x, y);
             string k = key.Trim().ToLowerInvariant().Replace(" ", "");
@@ -807,7 +832,7 @@ namespace ClaudyDesk
         }
 
         /// 창 안의 조작 대상 목록. 종류, 이름, 창 기준 가운데 좌표·크기
-        public static string Elements(IntPtr h, int max)
+        static string ElementsCore(IntPtr h, int max)
         {
             IntPtr root = Guarded(h);
             var list = Controls(root);
@@ -845,7 +870,7 @@ namespace ClaudyDesk
         }
 
         /// 이름으로 요소를 찾아 누른다. 단추는 BM_CLICK 메시지, 그 밖은 가운데를 메시지로 클릭
-        public static string Invoke(IntPtr h, string name, int index, bool pointer)
+        static string InvokeCore(IntPtr h, string name, int index, bool pointer)
         {
             IntPtr root = Guarded(h);
             var c = FindCtrl(root, name, index, false);
@@ -861,7 +886,7 @@ namespace ClaudyDesk
         }
 
         /// 입력란에 값 넣기(WM_SETTEXT). 이름(입력란 앞 이름표 포함) 또는 좌표로 찾는다
-        public static string SetText(IntPtr h, string name, int index, int x, int y, string text, bool verify)
+        static string SetTextCore(IntPtr h, string name, int index, int x, int y, string text, bool verify)
         {
             IntPtr root = Guarded(h);
             IntPtr t; string label;
