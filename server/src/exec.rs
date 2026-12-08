@@ -18,6 +18,17 @@ pub struct Spawnable {
     pub cwd: Option<String>,
     /// Windows 에서 실행 파일을 못 찾으면 `cmd /C` 로 한 번 더 시도할지 여부 (claude.cmd 대응)
     pub cmd_fallback: bool,
+    /// 원격 실행기가 본문을 받기 전에 START_MARK 를 먼저 내보낸다. START_WAIT 안에 오지 않으면 본문이 시작되지 않은 것이므로 끊고 한 번 다시 실행한다
+    pub start_marker: bool,
+}
+
+/// 원격 Windows 실행기가 맨 먼저 내보내는 표시. 결과에서는 지운다
+pub const START_MARK: &str = "@@CLAUDY_START";
+/// 이 시간(초) 안에 START_MARK 가 오지 않으면 연결·실행기 시작이 멈춘 것으로 본다(평소 1~3초, 12.08 실측 무응답은 시작 기록조차 없음)
+pub const START_WAIT: u64 = 20;
+
+fn start_wait_ms() -> u64 {
+    std::env::var("CLAUDY_START_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(START_WAIT * 1000)
 }
 
 #[derive(Debug)]
@@ -94,6 +105,7 @@ pub fn local_plan(host: &HostCfg, cwd: Option<String>, body: &str) -> Result<Spa
         stdin: None,
         cwd: Some(cwd),
         cmd_fallback: false,
+        start_marker: false,
     })
 }
 
@@ -335,7 +347,7 @@ pub fn scp_plan(host: &HostCfg, local: &str, remote: &str, upload: bool, recursi
         args.push(r);
         args.push(local.into());
     }
-    Ok(Spawnable { program: "scp".into(), args, stdin: None, cwd: None, cmd_fallback: false })
+    Ok(Spawnable { program: "scp".into(), args, stdin: None, cwd: None, cmd_fallback: false, start_marker: false })
 }
 
 /// ssh 실행 명세. 원격 스크립트는 base64 로 넘긴다.
@@ -351,7 +363,7 @@ pub fn ssh_plan(host: &HostCfg, script: &str) -> Result<Spawnable, String> {
         // 바깥 PowerShell(-c)은 안쪽 종료 코드를 1 로 뭉개므로 $LASTEXITCODE 로 다시 넘긴다
         // 본문은 표준입력(base64)으로 보내고 명령줄에는 짧은 실행기만 둔다(Windows 명령줄 32K 제한)
         let stub = if host.desktop_session() {
-            format!("$ProgressPreference='SilentlyContinue'\ntry {{ [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false) }} catch {{}}\n{PS_STDIN_PAYLOAD}\n{}", desktop_launcher())
+            format!("$ProgressPreference='SilentlyContinue'\ntry {{ [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false) }} catch {{}}\n[Console]::Out.Write(\"{START_MARK}`n\"); [Console]::Out.Flush()\n{PS_STDIN_PAYLOAD}\n{}", desktop_launcher())
         } else {
             format!("$ProgressPreference='SilentlyContinue'\n{PS_STDIN_PAYLOAD}\n. ([scriptblock]::Create($payload))")
         };
@@ -360,12 +372,12 @@ pub fn ssh_plan(host: &HostCfg, script: &str) -> Result<Spawnable, String> {
             ps_encode(&stub)
         ));
         let payload = util::b64(&ps_remote_wrap(script));
-        return Ok(Spawnable { program: "ssh".into(), args, stdin: Some(payload), cwd: None, cmd_fallback: false });
+        return Ok(Spawnable { program: "ssh".into(), args, stdin: Some(payload), cwd: None, cmd_fallback: false, start_marker: host.desktop_session() });
     }
     // root 권한으로 실행: 비밀번호를 묻지 않는 sudo(-n)로 root 로그인 셸을 띄운다. sudo 가 비밀번호를 요구하면 바로 실패한다
     let shell = if host.as_root() { "sudo -n -i bash -s" } else { "bash" };
     args.push(format!("echo {} | base64 -d | {shell}", util::b64(script)));
-    Ok(Spawnable { program: "ssh".into(), args, stdin: None, cwd: None, cmd_fallback: false })
+    Ok(Spawnable { program: "ssh".into(), args, stdin: None, cwd: None, cmd_fallback: false, start_marker: false })
 }
 
 /// 셸 명령 실행 명세 (호스트 종류에 따라 local 또는 ssh)
@@ -432,6 +444,24 @@ async fn kill_tree(pid: Option<u32>) {
 #[cfg(not(windows))]
 async fn kill_tree(_pid: Option<u32>) {}
 
+/// read_all 과 같되, 처음 바이트를 받으면 got 을 켠다
+async fn read_all_flag<R: AsyncRead + Unpin>(pipe: Option<R>, got: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Some(mut p) = pipe {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match p.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    got.store(true, std::sync::atomic::Ordering::SeqCst);
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+            }
+        }
+    }
+    buf
+}
+
 async fn read_all<R: AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
     let mut buf = Vec::new();
     if let Some(mut p) = pipe {
@@ -467,6 +497,28 @@ pub fn lower_priority(pid: u32) {
 
 pub async fn run(sp: &Spawnable, limit: Duration) -> Result<Captured, String> {
     let started = Instant::now();
+    let (first, stalled) = run_once(sp, limit).await?;
+    if !stalled {
+        return Ok(first);
+    }
+    // 실행기가 시작 표시조차 내보내지 못했다. 본문은 실행되지 않았으므로 한 번 다시 실행한다
+    let left = limit.saturating_sub(started.elapsed());
+    if left < Duration::from_secs(5) {
+        return Ok(first);
+    }
+    let (mut again, stalled2) = run_once(sp, left).await?;
+    again.duration_ms = started.elapsed().as_millis();
+    if stalled2 || (again.timed_out && again.stderr.is_empty()) {
+        again.stderr = format!("원격 실행기가 {START_WAIT}초 안에 시작하지 않아 한 번 다시 실행했으나 끝나지 않았다");
+    }
+    Ok(again)
+}
+
+/// 한 번 실행. 돌려주는 bool 은 「시작 표시를 기다리다 멈춰 끊었는지」
+async fn run_once(sp: &Spawnable, limit: Duration) -> Result<(Captured, bool), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let started = Instant::now();
     let mut child = spawn_child(sp).map_err(|e| format!("실행 실패 ({}): {e}", sp.program))?;
     let pid = child.id();
     feed_stdin(&mut child, sp.stdin.as_deref());
@@ -477,35 +529,74 @@ pub async fn run(sp: &Spawnable, limit: Duration) -> Result<Captured, String> {
         tokio::time::sleep(Duration::from_secs(SLOW_AFTER)).await;
         lower_priority(p);
     }));
-    let work = async {
-        tokio::join!(read_all(out_pipe), read_all(err_pipe), child.wait())
+    let got = Arc::new(AtomicBool::new(false));
+    let marker = sp.start_marker;
+    let got2 = got.clone();
+    let watch = async move {
+        if !marker {
+            return std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(Duration::from_millis(start_wait_ms())).await;
+        if got2.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
     };
-    let res = tokio::time::timeout(limit, work).await;
+    let ended = {
+        let work = async { tokio::join!(read_all_flag(out_pipe, got.clone()), read_all(err_pipe), child.wait()) };
+        tokio::select! {
+            r = work => Some(r),
+            _ = tokio::time::sleep(limit) => None,
+            _ = watch => None,
+        }
+    };
     if let Some(h) = lower {
         h.abort();
     }
-    match res {
-        Ok((out, err, status)) => {
+    match ended {
+        Some((out, err, status)) => {
             let status = status.map_err(|e| format!("프로세스 대기 중 오류: {e}"))?;
-            Ok(Captured {
-                exit_code: status.code(),
-                stdout: util::decode_clixml(&util::decode_bytes(&out)),
-                stderr: util::decode_clixml(&util::decode_bytes(&err)),
-                duration_ms: started.elapsed().as_millis(),
-                timed_out: false,
-            })
+            let mut stdout = util::decode_clixml(&util::decode_bytes(&out));
+            if marker {
+                stdout = strip_start_mark(&stdout);
+            }
+            Ok((
+                Captured {
+                    exit_code: status.code(),
+                    stdout,
+                    stderr: util::decode_clixml(&util::decode_bytes(&err)),
+                    duration_ms: started.elapsed().as_millis(),
+                    timed_out: false,
+                },
+                false,
+            ))
         }
-        Err(_) => {
+        None => {
+            let stalled = marker && !got.load(Ordering::SeqCst) && started.elapsed() < limit;
             kill_tree(pid).await;
             let _ = child.start_kill();
-            Ok(Captured {
-                exit_code: None,
-                stdout: String::new(),
-                stderr: String::new(),
-                duration_ms: started.elapsed().as_millis(),
-                timed_out: true,
-            })
+            Ok((
+                Captured {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    duration_ms: started.elapsed().as_millis(),
+                    timed_out: true,
+                },
+                stalled,
+            ))
         }
+    }
+}
+
+/// 출력 맨 앞의 시작 표시 줄을 지운다
+pub fn strip_start_mark(s: &str) -> String {
+    match s.find(START_MARK) {
+        Some(i) => {
+            let rest = &s[i + START_MARK.len()..];
+            let rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix('\n')).unwrap_or(rest);
+            format!("{}{}", &s[..i], rest)
+        }
+        None => s.to_string(),
     }
 }
 
@@ -543,6 +634,23 @@ mod tests {
         assert_eq!(pick_addr(&h).0, "127.0.0.3");
         h.alt_host = None;
         assert_eq!(pick_addr(&h), ("127.0.0.4".to_string(), None));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_marker_retry_and_strip() {
+        unsafe { std::env::set_var("CLAUDY_START_WAIT_MS", "700") };
+        let mk = |cmd: &str| Spawnable { program: "/bin/sh".into(), args: vec!["-c".into(), cmd.into()], stdin: None, cwd: None, cmd_fallback: false, start_marker: true };
+        // 시작 표시가 먼저 오면 끝까지 기다리고 표시는 지운다
+        let ok = run(&mk("echo @@CLAUDY_START; sleep 1.2; echo done"), Duration::from_secs(10)).await.unwrap();
+        assert!(!ok.timed_out);
+        assert_eq!(ok.stdout, "done\n");
+        // 아무것도 내보내지 않으면 두 번 끊고 안내를 남긴다
+        let t0 = Instant::now();
+        let st = run(&mk("sleep 5; echo late"), Duration::from_secs(10)).await.unwrap();
+        assert!(st.timed_out && st.stderr.contains("다시 실행"));
+        assert!(t0.elapsed() < Duration::from_secs(4), "두 번 모두 시작 대기 시간에 끊는다");
+        assert_eq!(strip_start_mark("a@@CLAUDY_START\r\nb"), "ab");
     }
 
     fn ssh_host() -> HostCfg {

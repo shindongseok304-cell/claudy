@@ -968,6 +968,7 @@ impl Claudy {
                 stdin: if guide { None } else { Some(script.clone()) },
                 cwd: Some(exec::home_string()),
                 cmd_fallback: true,
+                start_marker: false,
             })
         };
         let plan = match plan {

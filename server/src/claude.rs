@@ -130,6 +130,7 @@ pub fn claude_plan(
             stdin: Some(prompt.to_string()),
             cwd: Some(exec::expand_tilde(&cwd.unwrap_or_else(exec::home_string))),
             cmd_fallback: true,
+            start_marker: false,
         })
     }
 }
