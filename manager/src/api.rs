@@ -660,6 +660,11 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             let cur = crate::server_version();
             Ok(json!({"current": cur, "latest": latest, "newer": crate::newer(&latest, cur), "url": v["html_url"].as_str().unwrap_or(RELEASES_URL)}))
         }
+        "app.update_install" => {
+            let ver = arg_str(args, "version");
+            let dir = lock(st).dd.dir.clone();
+            crate::update::start(&dir, ver.trim()).map(|m| json!({"started": true, "message": m}))
+        }
         "app.open_url" => {
             let url = arg_str(args, "url");
             if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") {

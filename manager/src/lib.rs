@@ -17,6 +17,7 @@ pub mod settings;
 pub mod sys;
 pub mod terminal;
 pub mod tunnel;
+pub mod update;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -368,9 +368,10 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.update':()=>({current:'0.1.48',latest:'0.1.49',newer:true,url:'https://github.com/shindongseok304-cell/claudy/releases/tag/v0.1.49'}),
+    'app.update':()=>({current:'0.1.49',latest:'0.1.50',newer:true,url:'https://github.com/shindongseok304-cell/claudy/releases/tag/v0.1.50'}),
     'app.open_url':()=>({opened:true}),
-    'app.info':()=>({server:'0.1.48',version:'0.6.20',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.update_install':a=>({started:true,message:'v'+a.version+' 설치를 시작했습니다. 약 10초 뒤 설정 앱이 꺼졌다가 새 판으로 다시 켜집니다'}),
+    'app.info':()=>({server:'0.1.49',version:'0.6.21',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
@@ -905,7 +906,9 @@ function paintErrors(){
 function updCard(){
   const U=S.upd||{};let right,desc='';
   if(U.busy)right='<span class="sub">확인 중…</span>';
-  else if(U.r&&U.r.newer){desc='지금 '+esc(U.r.current)+' · 내려받은 뒤 Claude 앱을 다시 켜면 서버가 바뀝니다';right='<button class="btn pri" data-a="updopen">내려받기</button>'}
+  else if(U.installing)right='<span class="sub">설치 중…</span>';
+  else if(U.done){desc=esc(U.done);right=''}
+  else if(U.r&&U.r.newer){desc=(U.ierr?esc(U.ierr)+' · ':'')+'지금 '+esc(U.r.current)+' · 설치 뒤 Claude 앱을 다시 켜면 서버가 바뀝니다';right=(LINUX?'':'<button class="btn pri" data-a="updinst">설치</button> ')+'<button class="btn '+(LINUX?'pri':'sec')+'" data-a="updopen">'+(LINUX?'내려받기':'릴리스 보기')+'</button>'}
   else if(U.r){desc='지금 '+esc(U.r.current)+'이 최신 판입니다';right='<button class="btn sec" data-a="updchk">다시 확인</button>'}
   else{desc=U.err?esc(U.err):'공개 저장소의 최신 판과 비교합니다';right='<button class="btn sec" data-a="updchk">확인</button>'}
   return grp('',card(row(U.r&&U.r.newer?'새 판 '+esc(U.r.latest)+' 이 있습니다':'새 판 확인',desc,right)));
@@ -1115,6 +1118,9 @@ document.addEventListener('click',async e=>{
    case 'rxdel':{const L=S.sec.list.slice();L.splice(i,1);await secSave(L);break}
    case 'rxadd':S.secAdding=true;S.secErr='';render(true);break;
    case 'updchk':updCheck();break;
+   case 'updinst':{const U=S.upd;U.installing=true;U.ierr='';render(true);
+     try{const r=await call('app.update_install',{version:U.r.latest});U.done=r.message}catch(err){U.ierr='설치하지 못했습니다: '+String(err.message||err)}
+     U.installing=false;if(S.tab==='behavior')render(true);break}
    case 'updopen':call('app.open_url',{url:S.upd.r.url}).catch(()=>{});break;
    case 'rxreset':{S.secAdding=false;S.secErr='';const r=await call('security.reset');S.sec=r.security;render(true);flash();break}
    case 'dprev':{const d=S.logs.date;S.logs.date=new Date(d.getFullYear(),d.getMonth(),d.getDate()-1);S.logs.sel=0;render();await loadLogs();break}
