@@ -31,7 +31,7 @@ claude_ask 는 호출마다 Claude Code 를 새로 띄워 수십 초와 별도 �
 창이 있는 프로그램은 app_open 으로 띄운다(원격 호스트에서 run_command 로 띄운 창은 화면에 보이지 않는다). \
 Windows 에서 개발·시험용으로 띄우는 프로그램과 브라우저는 사용자의 화면·마우스·키보드를 빼앗지 않도록 기본으로 격리한다(app_open·browser_run 의 isolate). 기본 mode=hidden 은 별도 숨은 화면이라 사용자 화면을 가져갈 수 없고, GPU 앱이 그리지 못하면 mode=desktop(가상 데스크톱 「Claudy 시험」). \
 격리한 창은 window_list 로 찾고 window_capture 로 보며 window_input 으로 조작한다(단추·입력란 이름으로 누르기·값 넣기가 먼저, 좌표 클릭은 다음). 사용자 화면 전체를 찍는 screen_capture 는 사용자가 요청할 때만 쓴다. \
-COM 등으로 따로 뜬 시험 프로그램은 window_isolate 로 격리 대상에 올리고, 시험이 끝나면 window_close 로 격리 프로그램을 닫는다(숨은 화면의 프로그램은 사용자가 볼 수 없다). 실제 마우스·키보드 입력(SendInput, SetCursorPos)과 SetForegroundWindow 를 쓰는 스크립트는 짜지 않는다. \
+COM 등으로 따로 뜬 시험 프로그램은 window_isolate 로 격리 대상에 올리고, 시험이 끝나면 window_close 에 자기가 띄운 pid 를 주어 닫는다(숨은 화면의 프로그램은 사용자가 볼 수 없다. pid 없는 전부 닫기는 all=true 이고 다른 세션의 시험 프로그램도 닫힌다). 실제 마우스·키보드 입력(SendInput, SetCursorPos)과 SetForegroundWindow 를 쓰는 스크립트는 짜지 않는다. \
 한글(HWPFrame.HwpObject) 자동화 스크립트는 객체를 만든 직후 반드시 RegisterModule(\"FilePathCheckDLL\", \"FilePathCheckerModule\") 을 부른다. 빠뜨리면 파일을 열 때마다 「접근 허용」 창이 떠서 작업이 멈춘다.";
 const INSTRUCTIONS: &str = INSTRUCTIONS_BASE;
 
@@ -174,8 +174,10 @@ pub struct ClaudyUpdateParams {
 pub struct WindowCloseParams {
     /// 호스트 이름 (hosts_list 로 확인)
     pub host: String,
-    /// 이 프로세스(와 자식)만 닫는다. 비우면 격리 실행한 프로그램 전부
+    /// 이 프로세스(와 자식)만 닫는다. app_open 결과의 pid
     pub pid: Option<u32>,
+    /// pid 없이 격리 실행한 프로그램 전부를 닫는다. 다른 Claude 세션이 격리한 시험 프로그램도 함께 닫히므로 사용자가 정리를 요청했을 때만 쓴다
+    pub all: Option<bool>,
     /// 정상 종료를 기다린 뒤에도 남은 프로세스를 강제 종료한다. 기본 false(저장 안 된 작업이 사라질 수 있음)
     pub force: Option<bool>,
 }
@@ -830,12 +832,15 @@ impl Claudy {
         }
     }
 
-    #[tool(description = "Windows 호스트에서 격리 실행한 프로그램(숨은 화면·가상 데스크톱)을 닫는다. 창에 닫기 요청을 보내 정상 종료를 기다리고, force=true 면 남은 프로세스를 강제 종료한다. 숨은 화면의 프로그램은 사용자가 볼 수 없으므로 시험이 끝나면 이 도구로 정리한다.")]
+    #[tool(description = "Windows 호스트에서 격리 실행한 프로그램(숨은 화면·가상 데스크톱)을 닫는다. 창에 닫기 요청을 보내 정상 종료를 기다리고, force=true 면 남은 프로세스를 강제 종료한다. 숨은 화면의 프로그램은 사용자가 볼 수 없으므로 시험이 끝나면 자기가 띄운 pid 로 이 도구를 불러 정리한다. 전부 닫기(all=true)는 사용자가 요청할 때만.")]
     async fn window_close(&self, Parameters(p): Parameters<WindowCloseParams>) -> CallToolResult {
         let host = match desk_host(&p.host) {
             Ok(h) => h,
             Err(e) => return err_text(e),
         };
+        if p.pid.unwrap_or(0) == 0 && !p.all.unwrap_or(false) {
+            return err_text("pid 를 주거나 all=true 로 부른다. pid 없이 닫으면 다른 세션이 격리한 프로그램까지 닫힌다(window_list 의 「격리 대상 pid」 참고)".into());
+        }
         let body = format!(
             "{}\n[ClaudyDesk.D]::CloseIsolated({}, ${}, 4000)",
             desk_head_ps(),
