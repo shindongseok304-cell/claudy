@@ -86,6 +86,23 @@ pub fn start(data_dir: &Path, ver: &str) -> Result<String, String> {
     }
 }
 
+/// 명령줄 `--install-update <판>` 이면 설치를 시작하고 true. 설정 앱 화면 없이 같은 설치를 시험·실행할 때 쓴다
+pub fn cli() -> bool {
+    let a: Vec<String> = std::env::args().collect();
+    let Some(i) = a.iter().position(|x| x == "--install-update") else { return false };
+    let ver = a.get(i + 1).cloned().unwrap_or_default();
+    let dir = home().join(".claudy");
+    let res = start(&dir, ver.trim_start_matches('v'));
+    let line = match &res {
+        Ok(m) => format!("시작 {m}"),
+        Err(e) => format!("실패 {e}"),
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("update_cli.txt"), &line);
+    println!("{line}");
+    true
+}
+
 fn home() -> PathBuf {
     crate::paths::home_dir()
 }

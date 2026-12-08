@@ -315,6 +315,9 @@ fn apply_behavior(st: &Shared, items: Option<&TrayMenu>, window: &Window) {
 }
 
 pub fn run() {
+    if claudy_manager::update::cli() {
+        return;
+    }
     if already_running() {
         return;
     }

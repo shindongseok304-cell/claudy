@@ -246,6 +246,9 @@ fn refresh_ui(webview: &WebView) {
 }
 
 pub fn run() {
+    if claudy_manager::update::cli() {
+        return;
+    }
     let background = std::env::args().any(|a| a == "--background");
     let st: Shared = Arc::new(Mutex::new(AppState::open(&paths::home_dir())));
     api::apply_terminal_bg(&st);
