@@ -30,6 +30,8 @@ curl -fsSL -o m.zip "{url}" || {{ echo "RESULT fail 받기 실패"; exit 2; }}
 ditto -x -k m.zip . || {{ echo "RESULT fail 압축 풀기 실패"; exit 2; }}
 MC=$(find . -maxdepth 3 -name 'claudy-*-mac.mcpb' | head -1)
 mkdir mc; ditto -x -k "$MC" mc || {{ echo "RESULT fail 확장 묶음 없음"; exit 2; }}
+# 확장 묶음(zip)은 실행 권한을 담지 않는다(12.09 실측: 교체한 서버가 Permission denied)
+chmod +x mc/server/claudy
 SIGN="$HOME/.claudy/sign/sign.sh"
 if [ -x "$SIGN" ]; then "$SIGN" mc/server/claudy com.claudy.server >/dev/null 2>&1; else codesign --force --sign - --identifier com.claudy.server mc/server/claudy; fi
 E=""
@@ -39,7 +41,9 @@ done
 if [ -n "$E" ]; then
   cp mc/server/claudy "$E/server/claudy.new" && mv -f "$E/server/claudy.new" "$E/server/claudy"
   cp mc/manifest.json "$E/manifest.json.new" && mv -f "$E/manifest.json.new" "$E/manifest.json"
-  echo "서버 교체 $("$E/server/claudy" --version) (Claude 앱을 다시 켜면 적용)"
+  chmod +x "$E/server/claudy"
+  V=$("$E/server/claudy" --version 2>/dev/null) || {{ echo "RESULT fail 교체한 서버가 실행되지 않음"; exit 4; }}
+  echo "서버 교체 $V (Claude 앱을 다시 켜면 적용)"
 else
   echo "Claude 확장 폴더를 찾지 못해 서버는 바꾸지 않음"
 fi
@@ -144,15 +148,11 @@ fn start_windows(ver: &str) -> Result<String, String> {
     let ps1 = home().join("Claudy").join("_upd_run.ps1");
     std::fs::write(&ps1, format!("\u{feff}{WIN_UPDATER}")).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&tmp);
-    let mut c = std::process::Command::new("powershell.exe");
-    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(&ps1);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // 설정 앱이 꺼져도 갱신기는 계속 돌아야 한다(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
-        c.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
-    }
-    c.spawn().map_err(|e| format!("갱신기를 띄우지 못했습니다: {e}"))?;
+    // 원격 갱신(claudy_update)에서 검증된 방식 그대로 Start-Process 로 띄운다. 설정 앱이 꺼져도 갱신기는 계속 돈다.
+    // (12.09 실측: DETACHED_PROCESS 로 직접 띄운 powershell 은 갱신기 첫 줄도 쓰지 못했다)
+    let inner = format!("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"", ps1.display());
+    let cmd = format!("Start-Process powershell.exe -ArgumentList '{}' -WindowStyle Hidden", inner.replace('\'', "''"));
+    run(std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &cmd]), "갱신기를 띄우지 못했습니다")?;
     Ok(format!("v{ver} 설치를 시작했습니다. 약 10초 뒤 설정 앱이 꺼졌다가 새 판으로 다시 켜집니다. 결과는 Claudy\\update.log"))
 }
 
