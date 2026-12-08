@@ -368,7 +368,7 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.info':()=>({version:'0.6.16',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({version:'0.6.17',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
@@ -712,9 +712,9 @@ function termHostAdv(){
   const env=o.env.map((e,i)=>'<div class="row click'+(H.esel===i?' sel':'')+'" data-a="hoesel" data-i="'+i+'"><div class="lbl"><div class="t mono">'+esc(e.k)+'<span style="color:var(--sub)"> = </span>'+esc(e.v)+'</div></div></div>').join('');
   const E=H.enew;
   const eadd=E?'<div class="row fadd"><input class="in vf" data-he="k" value="'+esc(E.k)+'" placeholder="이름" style="width:140px" spellcheck="false" autocomplete="off"><span class="arr">=</span><input class="in vf" data-he="v" value="'+esc(E.v)+'" placeholder="값" style="flex:1" spellcheck="false" autocomplete="off">'+'<span class="kbd">Return 추가 · Esc 취소</span></div>':'';
-  return grp('프록시',card(row('방식','',hseg('proxyType',o.proxyType,[['','없음'],['socks5','SOCKS5'],['http','HTTP']],WINOS))+
-       (o.proxyType&&!WINOS?row('주소','','<input class="in vf" data-ho="proxy" value="'+esc(o.proxy)+'" placeholder="주소:포트" style="width:200px;text-align:left" spellcheck="false" autocomplete="off">'):'')),
-       WINOS?'Windows 기본 ssh 에는 프록시 연결 도구가 없어 쓸 수 없습니다':(h.jump?'경유 호스트가 있으면 경유가 먼저입니다':''))+
+  return grp('프록시',card(row('방식','',hseg('proxyType',o.proxyType,[['','없음'],['socks5','SOCKS5'],['http','HTTP']]))+
+       (o.proxyType?row('주소','','<input class="in vf" data-ho="proxy" value="'+esc(o.proxy)+'" placeholder="주소:포트" style="width:200px;text-align:left" spellcheck="false" autocomplete="off">'):'')),
+       h.jump?'경유 호스트가 있으면 경유가 먼저입니다':(WINOS&&o.proxyType?'인증 없는 프록시만 됩니다. 연결은 Claudy 가 만든 PowerShell 스크립트가 맡습니다':(o.proxyType?'인증 없는 프록시만 됩니다':'')))+
      grp('전달',card(row('인증 에이전트 전달','원격에서 '+THISPC+' 의 SSH 키로 다른 서버에 접속합니다',htg('agent',o.agent))+row('X11 전달','원격의 그래픽 프로그램 창을 '+THISPC+' 에 띄웁니다',htg('x11',o.x11))),WINOS?'X11 전달은 '+THISPC+' 에 X 서버가 있어야 동작합니다':'')+
      grp('포트 전달','<div class="card">'+(fw||(F?'':'<div class="empty sm">포트 전달이 없습니다</div>'))+fadd+pmbar('f',H.fsel!=null)+'</div>','로컬은 '+THISPC+' 에서, 원격은 서버에서 포트를 엽니다')+
      grp('환경 변수','<div class="card">'+(env||(E?'':'<div class="empty sm">환경 변수가 없습니다</div>'))+eadd+pmbar('e',H.esel!=null)+'</div>','서버 sshd 설정의 AcceptEnv 에 있는 이름만 전달됩니다')+

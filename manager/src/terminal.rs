@@ -376,6 +376,43 @@ fn quote(s: &str) -> String {
     if s.contains([' ', '"']) { format!("\"{}\"", s.replace('"', "\\\"")) } else { s.to_string() }
 }
 
+/// ssh 의 ProxyCommand 값
+pub fn proxy_command(kind: &str, proxy: &str, windows: bool) -> String {
+    if windows {
+        let t = if kind == "http" { "http" } else { "socks5" };
+        format!("ProxyCommand=powershell.exe -NoProfile -ExecutionPolicy Bypass -File %d\\.claudy\\terminal\\proxy.ps1 -Type {t} -Proxy {proxy} -Dest %h -Port %p")
+    } else {
+        let x = if kind == "http" { "connect" } else { "5" };
+        format!("ProxyCommand=nc -X {x} -x {proxy} %h %p")
+    }
+}
+
+/// Windows 프록시 연결 스크립트. ssh 의 ProxyCommand 로 불려 SOCKS5 또는 HTTP CONNECT 로 목적지까지 통로를 열고 표준입출력과 잇는다
+pub const PROXY_PS: &str = r#"param([string]$Type, [string]$Proxy, [string]$Dest, [int]$Port)
+$ErrorActionPreference = 'Stop'
+$i = $Proxy.LastIndexOf(':'); $ph = $Proxy.Substring(0, $i); $pp = [int]$Proxy.Substring($i + 1)
+$c = New-Object Net.Sockets.TcpClient($ph, $pp); $c.NoDelay = $true; $s = $c.GetStream()
+function ReadN([int]$n) { $b = New-Object byte[] $n; $o = 0; while ($o -lt $n) { $r = $s.Read($b, $o, $n - $o); if ($r -le 0) { throw '프록시 연결이 끊겼다' }; $o += $r }; ,$b }
+if ($Type -eq 'http') {
+  $q = [Text.Encoding]::ASCII.GetBytes("CONNECT ${Dest}:$Port HTTP/1.1`r`nHost: ${Dest}:$Port`r`n`r`n"); $s.Write($q, 0, $q.Length)
+  $sb = New-Object Text.StringBuilder
+  while (-not $sb.ToString().EndsWith("`r`n`r`n")) { $ch = $s.ReadByte(); if ($ch -lt 0 -or $sb.Length -gt 8192) { throw '프록시 응답이 올바르지 않다' }; [void]$sb.Append([char]$ch) }
+  $head = $sb.ToString().Split("`r")[0]
+  if ($head -notmatch '^HTTP/1\.[01] 200') { throw "프록시가 연결을 거부했다: $head" }
+} else {
+  $s.Write([byte[]](5, 1, 0), 0, 3); $r = ReadN 2; if ($r[1] -ne 0) { throw 'SOCKS5 프록시가 인증 없는 연결을 받지 않는다' }
+  $d = [Text.Encoding]::ASCII.GetBytes($Dest)
+  $req = [byte[]](@(5, 1, 0, 3, $d.Length) + $d + @((($Port -shr 8) -band 255), ($Port -band 255)))
+  $s.Write($req, 0, $req.Length); $h = ReadN 4; if ($h[1] -ne 0) { throw "SOCKS5 연결 실패(코드 $($h[1]))" }
+  switch ($h[3]) { 1 { $null = ReadN 6 } 3 { $l = (ReadN 1)[0]; $null = ReadN ($l + 2) } 4 { $null = ReadN 18 } }
+}
+$in = [Console]::OpenStandardInput(); $out = [Console]::OpenStandardOutput()
+$t1 = $in.CopyToAsync($s); $t2 = $s.CopyToAsync($out)
+$k = [Threading.Tasks.Task]::WaitAny(@($t1, $t2))
+if ($k -eq 0) { try { $c.Client.Shutdown([Net.Sockets.SocketShutdown]::Send) } catch {}; [void]$t2.Wait(5000) }
+$out.Flush(); $c.Close()
+"#;
+
 /// 호스트에 접속하는 명령줄. 이 PC 는 셸, ssh 는 대화형 ssh
 pub fn command_line(h: &Host) -> String {
     command_line_with(h, &HostOpts::default())
@@ -423,11 +460,10 @@ pub fn command_line_with(h: &Host, o: &HostOpts) -> String {
         a.push("-o".into());
         a.push(quote(&format!("SetEnv={}", pairs.join(" "))));
     }
-    // 프록시: Windows 기본 ssh 에는 프록시 연결 도구가 없어 macOS·Linux 에서만. 경유 호스트가 있으면 경유가 우선
-    if !cfg!(windows) && !o.proxy_type.is_empty() && h.jump_via.is_none() {
-        let x = if o.proxy_type == "http" { "connect" } else { "5" };
+    // 프록시. 경유 호스트가 있으면 경유가 우선. macOS·Linux 는 nc, Windows 는 기본 ssh 에 nc 가 없어 설정 앱이 쓰는 proxy.ps1(%d 는 ssh 가 홈 폴더로 바꾼다)
+    if !o.proxy_type.is_empty() && h.jump_via.is_none() {
         a.push("-o".into());
-        a.push(quote(&format!("ProxyCommand=nc -X {x} -x {} %h %p", o.proxy)));
+        a.push(quote(&proxy_command(&o.proxy_type, &o.proxy, cfg!(windows))));
     }
     let port = h.port.trim();
     if !port.is_empty() && port != "22" {
@@ -520,6 +556,9 @@ pub fn apply(dir: &Path, cfg: &Value, hosts: &[Host]) -> Result<(), String> {
     if cfg!(windows) {
         let Some(d) = wt_dir() else { return Err("LOCALAPPDATA 를 찾지 못했습니다".into()) };
         fs::create_dir_all(&d).map_err(|e| format!("Windows Terminal 설정 폴더를 만들지 못했습니다: {e}"))?;
+        let td = dir.join("terminal");
+        let _ = fs::create_dir_all(&td);
+        let _ = fs::write(td.join("proxy.ps1"), format!("\u{feff}{PROXY_PS}"));
         let body = serde_json::to_string_pretty(&wt_fragment(cfg, dir, hosts)).unwrap();
         fs::write(d.join("claudy.json"), body).map_err(|e| format!("Windows Terminal 설정을 쓰지 못했습니다: {e}"))?;
         Ok(())
@@ -682,6 +721,15 @@ mod tests {
         h.host = "example.com".into();
         h.port = "2222".into();
         h
+    }
+
+    #[test]
+    fn proxy_command_per_os() {
+        assert_eq!(proxy_command("socks5", "10.0.0.1:1080", false), "ProxyCommand=nc -X 5 -x 10.0.0.1:1080 %h %p");
+        assert_eq!(proxy_command("http", "p:8080", false), "ProxyCommand=nc -X connect -x p:8080 %h %p");
+        let w = proxy_command("http", "p:8080", true);
+        assert!(w.contains(r"%d\.claudy\terminal\proxy.ps1") && w.contains("-Type http -Proxy p:8080 -Dest %h -Port %p"));
+        assert!(!PROXY_PS.contains(" RD ") && PROXY_PS.contains("ReadN"), "rd 는 Remove-Item 별칭이라 함수 이름으로 쓰지 않는다");
     }
 
     #[test]
