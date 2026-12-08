@@ -335,6 +335,7 @@ pub fn run() {
     }
 
     let st: Shared = Arc::new(Mutex::new(AppState::open(&paths::home_dir())));
+    api::apply_terminal_bg(&st);
 
     let (stealth, autostart) = behavior(&st);
     claudy_manager::hwpguard::set_enabled(st.lock().map(|g| g.behavior.hwp_guard).unwrap_or(true));

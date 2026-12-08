@@ -109,6 +109,17 @@ namespace ClaudyDesk
             if (SmtText(h, 0x000D, (IntPtr)512, sb, 0x0003, 1000, out r) != IntPtr.Zero) return sb.ToString();
             sb.Length = 0; InternalGetWindowText(h, sb, 512); return sb.ToString();
         }
+        /// 입력란 값 읽기(WM_GETTEXT, 3초 제한). 응답이 없으면 null
+        public static string ReadText(IntPtr h)
+        {
+            IntPtr n;
+            if (SmtLen(h, 0x000E, IntPtr.Zero, IntPtr.Zero, 0x0003, 3000, out n) == IntPtr.Zero) return null;
+            int len = Math.Min(Math.Max((int)(long)n, 0), 1 << 20) + 1;
+            var sb = new StringBuilder(len); IntPtr r;
+            if (SmtText(h, 0x000D, (IntPtr)len, sb, 0x0003, 3000, out r) == IntPtr.Zero) return null;
+            return sb.ToString();
+        }
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SmtLen(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
         public static int Pid(IntPtr h) { int p; GetWindowThreadProcessId(h, out p); return p; }
         public static bool Cloaked(IntPtr h) { int c; return DwmGetWindowAttribute(h, 14, out c, 4) == 0 && c != 0; }
         /// pid → (부모 pid, 실행 파일 이름)
@@ -674,15 +685,40 @@ namespace ClaudyDesk
         }
 
         /// 글자 입력(WM_CHAR). 줄바꿈은 Enter
-        public static string TypeText(IntPtr h, int x, int y, string text)
+        /// 클립보드를 쓰지 않는다. verify 면 입력란 값에 넣은 글자가 들어갔는지 다시 읽어 확인한다(최대 3초)
+        public static string TypeText(IntPtr h, int x, int y, string text, bool verify)
         {
             IntPtr root = Guarded(h); IntPtr t = InputTarget(root, x, y);
-            foreach (char ch in text.Replace("\r\n", "\n"))
+            string norm = text.Replace("\r\n", "\n");
+            foreach (char ch in norm)
             {
                 if (ch == '\n') { KeyTo(t, 0x0D, false); continue; }
                 PostMessage(t, 0x0102, new IntPtr(ch), new IntPtr(1));
             }
-            return string.Format("{0}자 입력 → 0x{1:X} 「{2}」", text.Length, (long)t, W.Cls(t));
+            string head = string.Format("{0}자 입력 → 0x{1:X} 「{2}」", text.Length, (long)t, W.Cls(t));
+            if (!verify) return head;
+            string want = norm.Replace("\n", ""), got = null;
+            for (int i = 0; i < 30; i++)
+            {
+                Thread.Sleep(100);
+                got = W.ReadText(t);
+                if (got != null && got.Replace("\r", "").Replace("\n", "").Contains(want)) return head + "\n확인: 입력란 값에 넣은 글자가 들어 있다(" + got.Length + "자)";
+            }
+            throw new Exception(head + "\n확인 실패: 입력란 값에 넣은 글자가 없다. 읽은 값 「" + Short(got) + "」");
+        }
+
+        static string Short(string v) { if (v == null) return "(읽지 못함)"; v = v.Replace("\r", " ").Replace("\n", " "); return v.Length > 200 ? v.Substring(0, 200) + "…" : v; }
+
+        /// 입력란 값 읽기. 이름(입력란 앞 이름표 포함), 좌표, 둘 다 없으면 창의 포커스 입력란
+        public static string GetText(IntPtr h, string name, int index, int x, int y)
+        {
+            IntPtr root = Guarded(h); IntPtr t; string label;
+            if (!string.IsNullOrEmpty(name)) { var c = FindCtrl(root, name, index, true); t = c.H; label = c.Text.Length > 0 ? c.Text : name; }
+            else { t = InputTarget(root, x, y); label = W.Cls(t); }
+            if (W.Cls(t).ToLowerInvariant() == "combobox") { IntPtr ed = W.GetWindow(t, 5); if (ed != IntPtr.Zero) t = ed; }
+            string v = W.ReadText(t);
+            if (v == null) throw new Exception("값을 읽지 못했다(응답 없음)");
+            return string.Format("「{0}」 0x{1:X} 「{2}」 {3}자\n{4}", label, (long)t, W.Cls(t), v.Length, v);
         }
 
         static void KeyTo(IntPtr t, int vk, bool alt)
@@ -825,7 +861,7 @@ namespace ClaudyDesk
         }
 
         /// 입력란에 값 넣기(WM_SETTEXT). 이름(입력란 앞 이름표 포함) 또는 좌표로 찾는다
-        public static string SetText(IntPtr h, string name, int index, int x, int y, string text)
+        public static string SetText(IntPtr h, string name, int index, int x, int y, string text, bool verify)
         {
             IntPtr root = Guarded(h);
             IntPtr t; string label;
@@ -835,7 +871,11 @@ namespace ClaudyDesk
             if (cls == "combobox") { IntPtr ed = W.GetWindow(t, 5); if (ed != IntPtr.Zero) t = ed; } // GW_CHILD, 콤보 안 입력란
             IntPtr res;
             if (SendMessageTimeout(t, 0x000C, IntPtr.Zero, text, 2, 3000, out res) == IntPtr.Zero) throw new Exception("값을 넣지 못했다(응답 없음)");
-            return string.Format("「{0}」 0x{1:X} 에 {2}자 넣음", label, (long)t, text.Length);
+            string done = string.Format("「{0}」 0x{1:X} 에 {2}자 넣음", label, (long)t, text.Length);
+            if (!verify) return done;
+            string got = W.ReadText(t);
+            if (got == text) return done + "\n확인: 다시 읽은 값이 넣은 값과 같다";
+            throw new Exception(done + "\n확인 실패: 다시 읽은 값이 다르다. 읽은 값 「" + Short(got) + "」");
         }
 
         // ---- 주황색 가상 포인터. 대상 창 자체의 화면(DC)에 점을 그렸다가 다시 그리게 해 지운다.

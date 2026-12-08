@@ -419,7 +419,7 @@ fn cmd_logs_day(st: &AppState, args: &Value) -> Result<Value, String> {
         .into_iter()
         .take(LOG_LIMIT)
         .map(|l| {
-            json!({"t": l.time, "tool": l.tool, "host": l.host, "code": l.exit_code, "dur": l.duration_ms, "cmd": l.text, "denied": l.denied})
+            json!({"t": l.time, "tool": l.tool, "host": l.host, "code": l.exit_code, "dur": l.duration_ms, "cmd": l.text, "denied": l.denied, "sid": l.sid, "s": l.start, "e": l.end})
         })
         .collect();
     Ok(json!({"exists": true, "rows": rows, "total": total, "truncated": total > LOG_LIMIT}))
@@ -544,6 +544,21 @@ fn lock(st: &Shared) -> std::sync::MutexGuard<'_, AppState> {
     st.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// 설정 앱이 켜질 때 터미널 설정을 한 번 적용한다(Windows Terminal 프로필·macOS 프로필 파일). 화면을 막지 않게 따로 돈다
+pub fn apply_terminal_bg(st: &Shared) {
+    let (dir, hosts) = {
+        let s = lock(st);
+        (s.dd.dir.clone(), s.model.as_ref().map(|m| m.hosts.clone()).unwrap_or_default())
+    };
+    if hosts.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let cfg = crate::terminal::load(&dir);
+        let _ = crate::terminal::apply(&dir, &cfg, &hosts);
+    });
+}
+
 /// 명령 하나를 처리한다. Err 의 문자열은 화면에 오류로 보인다.
 /// 시간이 걸리는 명령(host.test, host.trust_key)은 잠금을 풀고 실행한다.
 pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
@@ -556,8 +571,20 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             }
             Ok(json!({"hosts": hosts_value(&s), "error": s.load_error, "notes": s.notes, "security": s.model.as_ref().map(security_value)}))
         }
-        "hosts.save" => cmd_hosts_save(&mut lock(st), args),
-        "hosts.delete" => cmd_hosts_delete(&mut lock(st), args),
+        "hosts.save" => {
+            let r = cmd_hosts_save(&mut lock(st), args);
+            if r.as_ref().map(|v| v["saved"] == true).unwrap_or(false) {
+                apply_terminal_bg(st);
+            }
+            r
+        }
+        "hosts.delete" => {
+            let r = cmd_hosts_delete(&mut lock(st), args);
+            if r.is_ok() {
+                apply_terminal_bg(st);
+            }
+            r
+        }
         "host.test" => {
             let h = pick_host(&lock(st), args)?;
             cmd_host_test(h)

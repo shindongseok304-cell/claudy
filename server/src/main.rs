@@ -164,9 +164,9 @@ pub struct ClaudyUpdateParams {
     pub manifest_file: Option<String>,
     /// 이 PC 에 있는 새 설정 앱(ClaudyManager.exe) 경로
     pub manager_file: Option<String>,
-    /// 파일 대신 공개 저장소 릴리스 판(예 0.1.32, latest)을 받아 갱신한다. host 가 이 PC(macOS)면 서버를 로컬 서명해 교체하고, Windows 원격이면 받은 서버·manifest(manager=true 면 설정 앱도)를 보낸다
+    /// 파일 대신 공개 저장소 릴리스 판(예 0.1.32, latest)을 받아 갱신한다. host 가 이 PC(macOS)면 서버를 로컬 서명해 교체하고(manager=true 면 설정 앱도 교체해 다시 띄우고), Windows 원격이면 받은 서버·manifest(manager=true 면 설정 앱도)를 보낸다
     pub version: Option<String>,
-    /// version 으로 Windows 를 갱신할 때 설정 앱도 함께. 기본 false
+    /// version 으로 갱신할 때 설정 앱도 함께(Windows 원격, 이 PC macOS 모두). 기본 false
     pub manager: Option<bool>,
 }
 
@@ -240,7 +240,7 @@ pub struct WindowInputParams {
     pub host: String,
     /// 창 핸들(window_list 의 hwnd). 격리한 창(사용자가 보지 않는 가상 데스크톱의 창)만 된다
     pub hwnd: String,
-    /// elements(UI 요소 목록), invoke(이름으로 누르기), set_text(값 넣기), click, double_click, right_click, type(글자 입력), key(키 입력), scroll
+    /// elements(UI 요소 목록), invoke(이름으로 누르기), set_text(값 넣기), get_text(값 읽기), click, double_click, right_click, type(글자 입력), key(키 입력), scroll. 어느 것도 클립보드를 쓰지 않는다
     pub action: String,
     /// 창 왼쪽 위 기준 x 픽셀(window_capture 원본 크기 기준, elements 의 위치와 같은 기준)
     pub x: Option<i32>,
@@ -260,6 +260,8 @@ pub struct WindowInputParams {
     pub max: Option<u32>,
     /// 대상 창 위에 주황색 가상 포인터를 잠깐 그린다. 기본 true
     pub pointer: Option<bool>,
+    /// set_text·type: 넣은 뒤 입력란 값을 다시 읽어 확인한다. 다르면 실패로 돌려준다. 기본 false
+    pub verify: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -506,7 +508,7 @@ impl Claudy {
         let mut p = p;
         if let Some(v) = p.version.clone().filter(|v| !v.trim().is_empty()) {
             if host.kind != "ssh" {
-                return match self_update_mac(v.trim()).await {
+                return match self_update_mac(v.trim(), p.manager.unwrap_or(false)).await {
                     Ok(t) => ok_text(t),
                     Err(e) => err_text(e),
                 };
@@ -753,7 +755,7 @@ impl Claudy {
         ])
     }
 
-    #[tool(description = "격리한 Windows 창(사용자가 보지 않는 가상 데스크톱의 창)을 조작한다. 실제 마우스·키보드는 쓰지 않고 그 창과 자식 창(단추·입력란)에 Windows 메시지를 보낸다(Claude in Chrome 이 페이지 안에 입력을 넣는 것과 같은 원리). 사용자가 보는 데스크톱의 창은 거부한다. 순서: window_list 로 hwnd → action=elements 로 단추·입력란 이름과 위치 → invoke(이름으로 누르기)·set_text(값 넣기)를 먼저 쓰고, 자식 창이 없는 앱(WPF·Chromium·egui)은 click·type·key·scroll 좌표 방식. Office 는 COM, 브라우저는 browser_run(CDP)이 더 확실하다. 결과는 window_capture 로 확인. ctrl·shift 조합 키는 보낼 수 없다.")]
+    #[tool(description = "격리한 Windows 창(사용자가 보지 않는 가상 데스크톱의 창)을 조작한다. 실제 마우스·키보드는 쓰지 않고 그 창과 자식 창(단추·입력란)에 Windows 메시지를 보낸다(Claude in Chrome 이 페이지 안에 입력을 넣는 것과 같은 원리). 사용자가 보는 데스크톱의 창은 거부한다. 순서: window_list 로 hwnd → action=elements 로 단추·입력란 이름과 위치 → invoke(이름으로 누르기)·set_text(값 넣기)를 먼저 쓰고, 값이 정확해야 하면 verify=true 로 넣은 뒤 다시 읽어 확인하거나 get_text 로 읽는다(클립보드를 쓰지 않으므로 사용자의 복사·붙여넣기와 섞이지 않는다), 자식 창이 없는 앱(WPF·Chromium·egui)은 click·type·key·scroll 좌표 방식. Office 는 COM, 브라우저는 browser_run(CDP)이 더 확실하다. 결과는 window_capture 로 확인. ctrl·shift 조합 키는 보낼 수 없다.")]
     async fn window_input(&self, Parameters(p): Parameters<WindowInputParams>) -> CallToolResult {
         let host = match desk_host(&p.host) {
             Ok(h) => h,
@@ -765,6 +767,7 @@ impl Claudy {
         let b64 = |t: &str| format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", util::b64(t));
         let (x, y) = (p.x.unwrap_or(-1), p.y.unwrap_or(-1));
         let ptr = if p.pointer.unwrap_or(true) { "$true" } else { "$false" };
+        let vf = if p.verify.unwrap_or(false) { "$true" } else { "$false" };
         let h = format!("([IntPtr][int64]{hwnd})");
         let need_xy = |a: &str| -> Result<(), String> { if x < 0 || y < 0 { Err(format!("{a} 은 x, y 가 필요하다")) } else { Ok(()) } };
         let action = p.action.trim().to_lowercase();
@@ -780,7 +783,11 @@ impl Claudy {
                 if name.is_empty() && (x < 0 || y < 0) {
                     return err_text("set_text 는 name 또는 x, y 가 필요하다".into());
                 }
-                format!("[ClaudyDesk.D]::SetText({h}, {}, {}, {x}, {y}, {})", b64(name), p.index.unwrap_or(0), b64(t))
+                format!("[ClaudyDesk.D]::SetText({h}, {}, {}, {x}, {y}, {}, {vf})", b64(name), p.index.unwrap_or(0), b64(t))
+            }
+            "get_text" => {
+                let name = p.name.as_deref().map(str::trim).unwrap_or("");
+                format!("[ClaudyDesk.D]::GetText({h}, {}, {}, {x}, {y})", b64(name), p.index.unwrap_or(0))
             }
             "click" | "double_click" | "right_click" => {
                 if let Err(e) = need_xy(&action) {
@@ -794,7 +801,7 @@ impl Claudy {
                 format!("[ClaudyDesk.D]::Click({h}, {x}, {y}, '{btn}', {n}, {ptr})")
             }
             "type" => match &p.text {
-                Some(t) => format!("[ClaudyDesk.D]::TypeText({h}, {x}, {y}, {})", b64(t)),
+                Some(t) => format!("[ClaudyDesk.D]::TypeText({h}, {x}, {y}, {}, {vf})", b64(t)),
                 None => return err_text("type 은 text 가 필요하다".into()),
             },
             "key" => match &p.key {
@@ -1472,7 +1479,22 @@ async fn sh_run(script: &str, secs: u64) -> Result<String, String> {
 }
 
 /// macOS: 릴리스의 Mac 서버를 받아 로컬 서명(~/.claudy/sign/sign.sh 가 있으면)하고, 실행 중인 서버를 죽이지 않도록 새 이름으로 복사한 뒤 이름 바꾸기로 교체한다
-async fn self_update_mac(v: &str) -> Result<String, String> {
+/// macOS 설정 앱 교체(self_update_mac 의 스크립트 안에서 $T 에 풀린 zip 을 쓴다).
+/// 서명 → 실행 중인 앱 종료 → 옛 앱은 ~/Claudy/_old_app 으로 → 새 앱 복사 → 뒤에서 다시 실행
+const MAC_MANAGER_SH: &str = r#"APP=$(find "$T" -maxdepth 3 -name Claudy.app -type d | head -1)
+[ -n "$APP" ] || { echo "릴리스에 설정 앱이 없다"; exit 3; }
+if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" "$APP" com.claudy.manager >/dev/null 2>&1 || true; else codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true; fi
+DST="$HOME/Applications/Claudy.app"; [ -d "$DST" ] || { [ -d /Applications/Claudy.app ] && DST=/Applications/Claudy.app; }
+mkdir -p "$(dirname "$DST")" "$HOME/Claudy/_old_app"
+osascript -e 'tell application id "com.claudy.manager" to quit' >/dev/null 2>&1 || true
+sleep 2; pkill -f "Claudy.app/Contents/MacOS/Claudy" >/dev/null 2>&1 || true
+[ -d "$DST" ] && mv "$DST" "$HOME/Claudy/_old_app/Claudy_$(date +%Y%m%d-%H%M%S).app"
+ditto "$APP" "$DST"
+open -g "$DST"
+echo "설정 앱 $(defaults read "$DST/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null) 교체·실행"
+"#;
+
+async fn self_update_mac(v: &str, manager: bool) -> Result<String, String> {
     if !cfg!(target_os = "macos") {
         return Err("이 PC 자기 갱신은 macOS 만 된다".into());
     }
@@ -1489,10 +1511,11 @@ E={ext}
 cp mc/server/claudy "$E/server/claudy.new"; mv -f "$E/server/claudy.new" "$E/server/claudy"
 cp mc/manifest.json "$E/manifest.json.new"; mv -f "$E/manifest.json.new" "$E/manifest.json"
 "$E/server/claudy" --version
-rm -rf "$T""#,
+{mgr}rm -rf "$T""#,
         repo = RELEASE_REPO,
         ver = ver,
         ext = util::sh_quote(&ext.to_string_lossy()),
+        mgr = if manager { MAC_MANAGER_SH } else { "" },
     );
     let out = sh_run(&script, 300).await.map_err(|e| format!("갱신하지 못했다: {e}"))?;
     Ok(format!("{}\n교체 완료. Claude 앱을 다시 켜면 v{ver} 가 적용된다", out.trim()))

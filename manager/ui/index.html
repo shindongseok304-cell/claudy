@@ -22,9 +22,10 @@
 }
 @media (prefers-color-scheme:dark){
   :root{
-    --win:#1C1C1E; --side:#232325; --card:#2C2C2E; --txt:#F2F2F7; --sub:#98989F; --sep:#38383A;
+    /* 다크 모드 카드 명도 (Gemini 점검 2026.12.08. 반영): 카드 외곽선·그림자로 바탕과 구분, 보조 글자 명도 상향 */
+    --win:#1E1E1E; --side:#232325; --card:#2C2C2E; --txt:#F2F2F7; --sub:#A1A1A8; --sep:#3A3A3C;
     --btn:#3A3A3C; --seg:#3A3A3C; --chip:#636366; --search:rgba(118,118,128,.24); --selrow:#3A3A3C; --hover:rgba(255,255,255,.04);
-    --cardsh:0 0 0 .5px rgba(255,255,255,.04); --page:#0E0E10; --off:#48484A;
+    --cardsh:0 0 0 .5px rgba(255,255,255,.08), 0 1px 2px rgba(0,0,0,.35); --page:#0E0E10; --off:#48484A;
   }
 }
 *{box-sizing:border-box;margin:0;padding:0}
@@ -102,7 +103,7 @@ aside{width:var(--side-w);flex:none;background:var(--side);border-right:1px soli
 .val{color:var(--sub);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:248px}
 .chev{color:var(--sub);opacity:.7}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--sub);flex:none;display:inline-block}
-.dot.ok{background:var(--ok)}.dot.fail{background:var(--del)}.dot.run{background:var(--acc)}.dot.idle{background:var(--sub)}
+.dot.wait{background:#FF9F0A}.dot.ok{background:var(--ok)}.dot.fail{background:var(--del)}.dot.run{background:var(--acc)}.dot.idle{background:var(--sub)}
 
 .tg{width:40px;height:24px;border-radius:12px;background:var(--off);position:relative;transition:background .18s;flex:none}
 .tg::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:var(--knob);box-shadow:0 1px 1px rgba(0,0,0,.14);transition:transform .18s}
@@ -142,6 +143,11 @@ aside{width:var(--side-w);flex:none;background:var(--side);border-right:1px soli
 .trow .tool{font-family:var(--mono);font-size:12px}
 .trow .dur,.thead .dur{text-align:right}
 .trow .dur{color:var(--sub);font-variant-numeric:tabular-nums}
+.tgh{position:relative;display:flex;align-items:center;gap:8px;height:30px;padding:0 var(--pad);font-size:12px;color:var(--sub);background:var(--search);font-variant-numeric:tabular-nums}
+.tgh b{font-weight:600;color:var(--txt)}
+.trow.qw{background:rgba(255,149,0,.06)}.trow.qw .tool{color:var(--sub)}
+.sesq{height:var(--ctl);margin-left:16px;border-radius:6px;background:var(--btn);border:0;outline:0;padding:0 8px;font:inherit;font-size:13px;color:var(--txt);max-width:220px;color-scheme:light dark}
+.detail .when{margin-top:6px;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
 .bd{display:inline-flex;align-items:center;gap:8px;font-size:12px}
 .empty{padding:32px var(--pad);text-align:center;color:var(--sub);font-size:13px}
 .detail{padding:12px var(--pad)}
@@ -292,13 +298,13 @@ window.__demo=(function(){
     deny:null, beh:{stealth:true,autostart:true,tunnel:true,tunnelVia:'relay',tunnelPort:22022},
     defDeny:['(?i)\\brm\\s+-rf\\s+/(\\s|$)','(?i)\\bmkfs','(?i)\\b(shutdown|reboot|poweroff)\\b','(?i)format\\s+[a-z]:','(?i)Remove-Item\\s+.*-Recurse.*\\s[A-Za-z]:\\\\?\\s*$'],
     logs:[
-      {t:'18:27:04',tool:'run_command',host:'this-pc',code:0,dur:412,cmd:'Get-ChildItem C:\\Users\\user\\work | Select-Object -First 20'},
-      {t:'17:52:31',tool:'claude_ask',host:'pi',code:0,dur:38200,cmd:'claude -p "nginx 오류 로그에서 502 원인을 정리해줘" --permission-mode acceptEdits'},
-      {t:'16:10:45',tool:'job_start',host:'rocky',code:0,dur:200,cmd:'nohup bash ~/backup/run.sh > ~/backup/run.log 2>&1 &'},
-      {t:'14:36:09',tool:'run_command',host:'pi',code:1,dur:2100,cmd:'sudo systemctl restart nginx'},
-      {t:'12:20:58',tool:'run_command',host:'rocky',code:null,dur:null,cmd:'rm -rf /',denied:true},
-      {t:'11:05:12',tool:'run_command',host:'rocky',code:0,dur:900,cmd:'df -h /data'},
-      {t:'09:18:40',tool:'claude_ask',host:'this-pc',code:0,dur:12700,cmd:'claude -p "src 폴더의 TODO 주석을 목록으로 만들어줘" --permission-mode default'}
+      {t:'18:27:04',s:'18:27:03',e:'18:27:04',sid:'7c41e2a9',tool:'run_command',host:'this-pc',code:0,dur:412,cmd:'Get-ChildItem C:\\Users\\user\\work | Select-Object -First 20'},
+      {t:'18:27:03',s:'18:26:59',e:'18:27:03',sid:'7c41e2a9',tool:'queue_wait',host:'this-pc',code:0,dur:3900,cmd:'run_command 앞 호출 대기 (app_open)'},
+      {t:'17:52:31',s:'17:51:53',e:'17:52:31',sid:'7c41e2a9',tool:'claude_ask',host:'pi',code:0,dur:38200,cmd:'claude -p "nginx 오류 로그에서 502 원인을 정리해줘" --permission-mode acceptEdits'},
+      {t:'16:10:45',s:'16:10:45',e:'16:10:45',sid:'7c41e2a9',tool:'job_start',host:'rocky',code:0,dur:200,cmd:'nohup bash ~/backup/run.sh > ~/backup/run.log 2>&1 &'},
+      {t:'14:36:09',s:'14:36:07',e:'14:36:09',sid:'b90f3d12',tool:'run_command',host:'pi',code:1,dur:2100,cmd:'sudo systemctl restart nginx'},
+      {t:'12:20:58',s:'',e:'',sid:'b90f3d12',tool:'run_command',host:'rocky',code:null,dur:null,cmd:'rm -rf /',denied:true},
+      {t:'11:05:12',s:'11:05:11',e:'11:05:12',sid:'b90f3d12',tool:'run_command',host:'rocky',code:0,dur:900,cmd:'df -h /data'},
     ],
     jobs:[
       {id:'0131a7c2e1',host:'rocky',kind:'command',started:'11-06 16:10:02',state:'run',label:'진행',code:null,log:'[16:10:02] 시작  bash ~/backup/run.sh\n[16:10:03] rsync /data  →  /mnt/backup (증분)\n[16:11:40] 1,284개 파일 전송, 3.2 GB\n[16:14:18] 2,906개 파일 전송, 7.8 GB\n[16:16:51] 압축 중 …'},
@@ -361,7 +367,7 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.info':()=>({version:'0.6.14',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({version:'0.6.15',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
@@ -437,7 +443,7 @@ const S={
  tests:{}, reg:{},
  sec:{list:[],custom:false}, secAdding:false, secErr:'',
  beh:{stealth:false,autostart:false}, info:{version:'',dataDir:''}, status:{running:false},
- logs:{date:today(),q:'',rows:[],exists:false,total:0,truncated:false,sel:0,tok:0},
+ logs:{date:today(),q:'',sid:'',rows:[],exists:false,total:0,truncated:false,sel:0,tok:0},
  jobs:{rows:[],sel:null,log:''},
  confirm:null, hostMsg:'',
 };
@@ -460,6 +466,7 @@ function emptyBox(t){return '<div class="empty">'+t+'</div>'}
 function fmtDur(ms){if(ms==null)return '-';return ms<1000?ms+' ms':(ms/1000).toFixed(1)+'초'}
 function badge(l){
   if(l.denied)return '<span class="bd"><i class="dot fail"></i>차단</span>';
+  if(l.tool==='queue_wait')return '<span class="bd"><i class="dot wait"></i>대기</span>';
   if(l.code==null)return '<span class="bd"><i class="dot idle"></i>-</span>';
   return '<span class="bd"><i class="dot '+(l.code===0?'ok':'fail')+'"></i>'+(l.code===0?'성공':'실패')+' '+l.code+'</span>';
 }
@@ -529,7 +536,7 @@ const PAGES={
  },
  logs(){
   const L=S.logs;
-  return '<div class="bar"><div class="datenav"><button class="ib" data-a="dprev" aria-label="이전 날">'+ic('left',16)+'</button><span>'+dateLabel(L.date)+'</span><button class="ib" data-a="dnext" '+(ymd(L.date)>=ymd(today())?'disabled':'')+' aria-label="다음 날">'+ic('chev',16)+'</button></div>'+
+  return '<div class="bar"><div class="datenav"><button class="ib" data-a="dprev" aria-label="이전 날">'+ic('left',16)+'</button><span>'+dateLabel(L.date)+'</span><button class="ib" data-a="dnext" '+(ymd(L.date)>=ymd(today())?'disabled':'')+' aria-label="다음 날">'+ic('chev',16)+'</button></div><span id="logses">'+sesSelect()+'</span>'+
    '<div class="srch">'+ic('search',16)+'<input class="in" id="q" placeholder="검색" value="'+esc(L.q)+'" spellcheck="false" autocomplete="off"></div></div>'+
    '<div class="grp"><div class="card tbl"><div class="thead"><span>시각</span><span>도구</span><span>호스트</span><span>결과</span><span class="dur">소요</span></div><div id="logbody">'+logBody()+'</div></div>'+(L.truncated?'<div class="note">최근 '+L.rows.length+'건만 표시합니다 (전체 '+L.total+'건)</div>':'')+'</div>'+
    '<div id="logdetail">'+logDetail()+'</div>';
@@ -755,16 +762,43 @@ function jobText(j){
   if(j.state==='stop')return '중단';
   return '실패'+(j.code!=null?' '+j.code:'');
 }
+function logSessions(){
+  const m=new Map();
+  S.logs.rows.forEach(l=>{const k=l.sid||'';let g=m.get(k);if(!g){g={sid:k,n:0,first:'',last:'',wait:0,waitMs:0};m.set(k,g)}
+    g.n++;const st=l.s||l.t,en=l.e||l.t;if(!g.first||st<g.first)g.first=st;if(!g.last||en>g.last)g.last=en;
+    if(l.tool==='queue_wait'){g.wait++;g.waitMs+=l.dur||0}});
+  const v=[...m.values()];
+  v.filter(g=>g.sid).sort((a,b)=>a.first<b.first?-1:1).forEach((g,i)=>g.no=i+1);
+  return v;
+}
+function sesLabel(g){return g.sid?'세션 '+g.no+' · '+g.first.slice(0,5)+' ~ '+g.last.slice(0,5):'이전 기록'}
 function logBody(){
   const L=S.logs;
   if(!L.exists||(L.total===0&&!L.q.trim()))return emptyBox('이 날짜의 기록이 없습니다');
   if(!L.rows.length)return emptyBox('검색 결과가 없습니다');
-  return L.rows.map((l,i)=>'<div class="trow click'+(L.sel===i?' sel':'')+'" data-a="log" data-i="'+i+'"><span class="tm">'+esc(l.t.slice(0,5))+'</span><span class="tool">'+esc(l.tool)+'</span><span>'+esc(l.host)+'</span>'+badge(l)+'<span class="dur">'+fmtDur(l.dur)+'</span></div>').join('');
+  const ses=logSessions(),multi=ses.length>1||!!L.sid,info={};ses.forEach(g=>info[g.sid]=g);
+  let out='',cur=null;
+  L.rows.forEach((l,i)=>{
+    const k=l.sid||'';
+    if(L.sid&&k!==L.sid)return;
+    if(multi&&k!==cur){cur=k;const g=info[k];
+      out+='<div class="tgh"><b>'+esc(sesLabel(g))+'</b><span>'+g.n+'건'+(g.wait?' · 대기 '+fmtDur(g.waitMs):'')+'</span></div>'}
+    const qw=l.tool==='queue_wait';
+    out+='<div class="trow click'+(qw?' qw':'')+(L.sel===i?' sel':'')+'" data-a="log" data-i="'+i+'"><span class="tm">'+esc(l.t.slice(0,5))+'</span><span class="tool">'+(qw?'대기열':esc(l.tool))+'</span><span>'+esc(l.host)+'</span>'+badge(l)+'<span class="dur">'+fmtDur(l.dur)+'</span></div>';
+  });
+  return out||emptyBox('이 세션의 기록이 없습니다');
+}
+function sesSelect(){
+  const L=S.logs,ses=logSessions();
+  if(ses.length<2&&!L.sid)return '';
+  return '<select class="sesq" id="logsid" aria-label="세션"><option value="">모든 세션 ('+ses.length+')</option>'+ses.map(g=>'<option value="'+esc(g.sid)+'"'+(L.sid===g.sid?' selected':'')+'>'+esc(sesLabel(g))+'</option>').join('')+'</select>';
 }
 function logDetail(){
   const L=S.logs,l=L.rows[L.sel];
   if(!l)return '';
-  return '<div class="grp"><div class="gt">명령</div><div class="card detail"><div class="cmd">'+esc(l.cmd)+'</div><div class="meta">'+badge(l)+'<span>· '+esc(l.host)+' · '+esc(l.tool)+' · '+fmtDur(l.dur)+'</span></div></div></div>';
+  const when=(l.s&&l.e)?esc(l.s)+' 시작 → '+esc(l.e)+' 끝':'';
+  const sid=l.sid?'세션 '+esc(l.sid):'';
+  return '<div class="grp"><div class="gt">'+(l.tool==='queue_wait'?'대기 사유':'명령')+'</div><div class="card detail"><div class="cmd">'+esc(l.cmd)+'</div><div class="meta">'+badge(l)+'<span>· '+esc(l.host)+' · '+esc(l.tool)+' · '+fmtDur(l.dur)+'</span></div>'+((when||sid)?'<div class="when">'+[when,sid].filter(Boolean).join(' · ')+'</div>':'')+'</div></div>';
 }
 function hostDetail(){
   const F=S.F,f=F.f;
@@ -903,8 +937,9 @@ async function loadLogs(){
   const r=await call('logs.day',{date:ymd(L.date),query:L.q});
   if(tok!==L.tok)return;
   L.rows=r.rows;L.exists=r.exists;L.total=r.total;L.truncated=r.truncated;
-  if(L.sel>=L.rows.length)L.sel=0;
-  if(S.tab==='logs'){const b=$('#logbody');if(b){b.innerHTML=logBody();$('#logdetail').innerHTML=logDetail();const g=b.parentNode.parentNode;const n=g.querySelector('.note');if(r.truncated){if(!n)g.insertAdjacentHTML('beforeend','<div class="note">최근 '+r.rows.length+'건만 표시합니다 (전체 '+r.total+'건)</div>')}else if(n)n.remove()}}
+  if(L.sid&&!L.rows.some(l=>(l.sid||'')===L.sid))L.sid='';
+  if(L.sel>=L.rows.length||(L.sid&&(L.rows[L.sel].sid||'')!==L.sid)){const j=L.rows.findIndex(l=>!L.sid||(l.sid||'')===L.sid);L.sel=j<0?0:j}
+  if(S.tab==='logs'){const b=$('#logbody');if(b){b.innerHTML=logBody();const ss=$('#logses');if(ss&&!ss.contains(document.activeElement))ss.innerHTML=sesSelect();$('#logdetail').innerHTML=logDetail();const g=b.parentNode.parentNode;const n=g.querySelector('.note');if(r.truncated){if(!n)g.insertAdjacentHTML('beforeend','<div class="note">최근 '+r.rows.length+'건만 표시합니다 (전체 '+r.total+'건)</div>')}else if(n)n.remove()}}
 }
 async function loadJobs(keep){
   const r=await call('jobs.list');
@@ -1079,6 +1114,7 @@ document.addEventListener('change',async e=>{
   const t=e.target;
   if(t.dataset&&t.dataset.ho&&S.th){const k=t.dataset.ho;S.th.o[k]=(k==='history'||k==='keepalive')?(parseInt(t.value,10)||0):t.value.trim();hoSchedule(0);if(t.tagName==='SELECT')render(true)}
   else if(t.dataset&&t.dataset.a==='sel'){S.sel=t.value;render(true)}
+  else if(t.id==='logsid'){const L=S.logs;L.sid=t.value;const j=L.rows.findIndex(l=>!L.sid||(l.sid||'')===L.sid);L.sel=j<0?0:j;$('#logbody').innerHTML=logBody();$('#logdetail').innerHTML=logDetail()}
   else if(t.dataset&&t.dataset.tv){
     const o={};o[t.dataset.tv]=t.value.trim();S.tunErr='';
     try{S.beh=await call('behavior.set',o);flash()}catch(err){S.tunErr=err.message}

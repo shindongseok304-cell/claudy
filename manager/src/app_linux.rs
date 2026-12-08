@@ -248,6 +248,7 @@ fn refresh_ui(webview: &WebView) {
 pub fn run() {
     let background = std::env::args().any(|a| a == "--background");
     let st: Shared = Arc::new(Mutex::new(AppState::open(&paths::home_dir())));
+    api::apply_terminal_bg(&st);
     let (stealth, autostart) = behavior(&st);
     // 로그인 항목의 실행 파일 경로가 바뀌었을 수 있어 시작할 때 다시 쓴다
     if autostart {

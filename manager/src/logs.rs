@@ -16,6 +16,11 @@ pub struct LogLine {
     pub duration_ms: Option<i64>,
     pub text: String,
     pub denied: bool,
+    /// 서버 세션 번호(Claude 앱 한 번 실행마다 바뀐다). 옛 기록은 빈 문자열
+    pub sid: String,
+    /// 시작·끝 시각(지역 시간 HH:MM:SS). 옛 기록은 빈 문자열
+    pub start: String,
+    pub end: String,
 }
 
 pub fn file_for(dir: &Path, date: NaiveDate) -> PathBuf {
@@ -26,10 +31,8 @@ pub fn parse_line(raw: &str) -> Option<LogLine> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let ts = s("ts");
-    let time = match DateTime::parse_from_rfc3339(&ts) {
-        Ok(t) => t.with_timezone(&Local).format("%H:%M:%S").to_string(),
-        Err(_) => ts.clone(),
-    };
+    let hms = |raw: &str| DateTime::parse_from_rfc3339(raw).ok().map(|t| t.with_timezone(&Local).format("%H:%M:%S").to_string());
+    let time = hms(&ts).unwrap_or_else(|| ts.clone());
     Some(LogLine {
         time,
         tool: s("tool"),
@@ -38,6 +41,9 @@ pub fn parse_line(raw: &str) -> Option<LogLine> {
         duration_ms: v["duration_ms"].as_i64(),
         text: s("text"),
         denied: v["denied"].as_bool().unwrap_or(false),
+        sid: s("sid"),
+        start: hms(&s("start")).unwrap_or_default(),
+        end: hms(&s("end")).unwrap_or_default(),
     })
 }
 
@@ -83,6 +89,10 @@ mod tests {
         assert!(!l.denied);
         assert_eq!(l.text, "dir\nC:");
         assert_eq!(exit_text(None), "-");
+        assert_eq!(l.sid, "");
+        let n = parse_line(r#"{"ts":"2026-12-08T10:00:05+09:00","start":"2026-12-08T10:00:01.250+09:00","end":"2026-12-08T10:00:05.000+09:00","sid":"ab12cd34","tool":"queue_wait","host":"winpc","text":"run_command 앞 호출 대기","exit_code":0,"duration_ms":3750,"denied":false}"#).expect("new");
+        assert_eq!(n.sid, "ab12cd34");
+        assert!(n.start.len() == 8 && n.end.len() == 8);
     }
 
     #[test]
