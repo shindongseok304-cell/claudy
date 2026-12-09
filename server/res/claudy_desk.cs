@@ -1264,7 +1264,14 @@ namespace ClaudyDesk
                     bool ok = TerminateProcess(h, 1); if (!ok) err = Marshal.GetLastWin32Error();
                     if (ok) WaitForSingleObject(h, 5000);
                     W.CloseHandle(h);
-                    if (ok) { string st2; string after = Diagnose(pid, out st2); return sb.Append("\n강제 종료함 → " + (st2 == "gone" ? "사라짐" : after)).ToString(); }
+                    if (ok)
+                    {
+                        // 끝난 직후에는 csrss 같은 시스템 프로세스가 잠깐 핸들을 쥐고 있어 목록에 남을 수 있다. 3초까지 사라지기를 기다린다
+                        for (int i = 0; i < 15 && Alive(pid); i++) Thread.Sleep(200);
+                        if (!Alive(pid)) return sb.Append("\n강제 종료함 → 사라짐").ToString();
+                        var hs = Holders(pid);
+                        return sb.Append("\n강제 종료함(프로세스는 끝남) · 목록에는 아직 남음, 붙잡은 프로그램 " + (hs.Count > 0 ? string.Join(", ", hs.ToArray()) : "사용자 권한으로 보이지 않음(시스템·보안 제품)")).ToString();
+                    }
                 }
                 sb.Append("\n강제 종료 거부(오류 " + err + ")");
                 string st3; sb.Append("\n다시 진단: " + Diagnose(pid, out st3));
@@ -1283,6 +1290,14 @@ namespace ClaudyDesk
             }
             else if (state == "elevated") sb.Append("\n관리자 권한 프로세스라 사용자 권한으로는 끌 수 없음. elevate=true 로 부르면 사용자 화면에 Windows 승인 창이 뜬다");
             return sb.ToString();
+        }
+
+        static bool Alive(int pid)
+        {
+            IntPtr h = OpenProcess(QUERY_LIMITED, false, pid);
+            if (h == IntPtr.Zero) return Marshal.GetLastWin32Error() != 87;
+            W.CloseHandle(h);
+            return true;
         }
 
         static bool Wait(int pid, int ms)
