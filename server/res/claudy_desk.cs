@@ -1229,7 +1229,7 @@ namespace ClaudyDesk
                 {
                     state = "exited";
                     var hs = Holders(pid);
-                    sb.AppendFormat("\n판정: 이미 끝났지만 다른 프로그램이 붙잡아 목록에 남은 껍데기(종료 코드 {0}). 끌 대상이 없고, 붙잡은 프로그램이 핸들을 놓거나 끝나면 사라진다", code);
+                    sb.AppendFormat("\n판정: 이미 끝났지만 다른 프로그램이 붙잡아 목록에 남은 껍데기(종료 코드 {0}). 끌 대상이 없고, 붙잡은 프로그램이 핸들을 놓거나 끝나면 사라진다", (int)code);
                     sb.Append("\n붙잡은 프로그램: " + (hs.Count > 0 ? string.Join(", ", hs.ToArray()) : "찾지 못함(관리자 권한 프로그램이거나 보안 제품일 수 있다)"));
                 }
                 else state = il >= 0x3000 ? "elevated" : "running";
@@ -1255,7 +1255,7 @@ namespace ClaudyDesk
                 if (posted > 0) sb.Append("\n창 " + posted + "개에 닫기 요청했으나 " + (waitMs / 1000) + "초 안에 끝나지 않음");
                 if (!force && !elevate) return sb.Append("\n강제 종료하려면 force=true").ToString();
             }
-            if (force && state != "elevated")
+            if (force)
             {
                 IntPtr h = OpenProcess(TERMINATE | SYNCHRONIZE, false, pid);
                 int err = h == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
@@ -1268,7 +1268,7 @@ namespace ClaudyDesk
                 }
                 sb.Append("\n강제 종료 거부(오류 " + err + ")");
                 string st3; sb.Append("\n다시 진단: " + Diagnose(pid, out st3));
-                if (st3 == "exited") return sb.ToString();
+                if (st3 == "exited" || st3 == "gone") return sb.ToString();
             }
             if (elevate)
             {
