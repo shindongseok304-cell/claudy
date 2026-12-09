@@ -58,3 +58,31 @@ jobs:
           if (-not $got.EndsWith($text)) { throw "read-back mismatch" }
           [ClaudyDesk.D]::TypeText($h, 100, 100, " added", $true)
           [ClaudyDesk.D]::CloseIsolated(0, $true, 3000)
+      - name: process kill and diagnose
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dll = "$env:RUNNER_TEMP\ClaudyDesk.dll"
+          Add-Type -Path $dll
+          # 1) running process: force kill
+          $a = Start-Process "$env:windir\system32\notepad.exe" -PassThru
+          Start-Sleep 2
+          $r1 = powershell -NoProfile -Command "Add-Type -Path '$dll'; [ClaudyDesk.P]::Kill($($a.Id), `$true, `$false, `$false, 1000)"
+          $r1
+          Start-Sleep 1
+          if (Get-Process -Id $a.Id -ErrorAction SilentlyContinue | Where-Object { -not $_.HasExited }) { throw "still running" }
+          # 2) exited process held by this PowerShell (zombie): holder must be this pid
+          $b = Start-Process "$env:windir\system32\notepad.exe" -PassThru
+          $null = $b.Handle
+          Start-Sleep 2
+          Stop-Process -Id $b.Id -Force
+          Start-Sleep 1
+          $r2 = powershell -NoProfile -Command "Add-Type -Path '$dll'; [ClaudyDesk.P]::Kill($($b.Id), `$true, `$false, `$true, 1000)"
+          $r2
+          if (-not (($r2 -join "`n") -match ("\b" + $PID + " powershell"))) { throw "holder not found" }
+          # 3) critical process refused
+          $l = (Get-Process lsass).Id
+          $ok = $false
+          try { [ClaudyDesk.P]::Kill($l, $true, $false, $true, 1000) | Out-Null } catch { $ok = $true }
+          if (-not $ok) { throw "critical not refused" }
+          "process checks ok"

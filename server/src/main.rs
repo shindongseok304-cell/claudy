@@ -27,7 +27,7 @@ const INSTRUCTIONS_BASE: &str = "Claudy: 등록된 호스트(이 PC 또는 SSH �
 claude_ask 는 호출마다 Claude Code 를 새로 띄워 수십 초와 별도 토큰이 들므로 코드 작성처럼 판단이 필요한 일에만 쓴다. \
 웹 페이지 열기·클릭·읽기 같은 브라우저 작업은 claude_ask 에 맡기지 말고 ego_run(ego 브라우저) 또는 browser_run(Chrome·Edge·Aside)으로 직접 실행한다(수 초, 추가 토큰 없음). \
 로그인은 사용자 브라우저의 비밀번호 관리 확장 프로그램에 맡긴다. 아이디·비밀번호를 채팅에서 묻거나 받거나 스크립트에 넣지 않는다. \
-호스트 사이 파일 복사는 file_copy 를 쓴다(scp 를 직접 짜지 않는다). Windows 호스트의 Claudy 갱신은 claudy_update 를 쓴다. \
+호스트 사이 파일 복사는 file_copy 를 쓴다(scp 를 직접 짜지 않는다). Windows 호스트의 Claudy 갱신은 claudy_update 를 쓴다. Windows 에서 Stop-Process·taskkill 이 Access is denied 로 실패하면 process_kill 로 다시 끄거나(dry_run=true 로 진단만) 원인을 가린다. \
 창이 있는 프로그램은 app_open 으로 띄운다(원격 호스트에서 run_command 로 띄운 창은 화면에 보이지 않는다). \
 Windows 에서 개발·시험용으로 띄우는 프로그램과 브라우저는 사용자의 화면·마우스·키보드를 빼앗지 않도록 기본으로 격리한다(app_open·browser_run 의 isolate). 기본 mode=hidden 은 별도 숨은 화면이라 사용자 화면을 가져갈 수 없고, GPU 앱이 그리지 못하면 mode=desktop(가상 데스크톱 「Claudy 시험」). \
 격리한 창은 window_list 로 찾고 window_capture 로 보며 window_input 으로 조작한다(단추·입력란 이름으로 누르기·값 넣기가 먼저, 좌표 클릭은 다음). 사용자 화면 전체를 찍는 screen_capture 는 사용자가 요청할 때만 쓴다. \
@@ -264,6 +264,24 @@ pub struct WindowInputParams {
     pub pointer: Option<bool>,
     /// set_text·type: 넣은 뒤 입력란 값을 다시 읽어 확인한다. 다르면 실패로 돌려준다. 기본 false
     pub verify: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProcessKillParams {
+    /// 호스트 이름 (hosts_list 로 확인)
+    pub host: String,
+    /// 끌 프로세스 번호. name 과 둘 중 하나
+    pub pid: Option<u32>,
+    /// 끌 프로세스 이름(예 erponectp). 같은 이름이 여럿이면 모두
+    pub name: Option<String>,
+    /// 창 닫기 요청으로 끝나지 않으면 강제 종료한다. 기본 false(저장 안 된 작업이 사라질 수 있음)
+    pub force: Option<bool>,
+    /// 관리자 권한 프로세스면 사용자 화면에 Windows 승인 창(UAC)을 띄워 관리자 권한으로 끈다. 사용자가 「예」를 눌러야 한다. 기본 false
+    pub elevate: Option<bool>,
+    /// 끄지 않고 상태만 진단한다(실행 중·이미 끝난 껍데기와 그것을 붙잡은 프로그램·관리자 권한·보호됨). 기본 false
+    pub dry_run: Option<bool>,
+    /// 창 닫기 요청 뒤 기다릴 시간(초). 기본 5
+    pub wait_sec: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -854,6 +872,46 @@ impl Claudy {
                 ok_text(format!("[{}] {}", p.host, out.trim()))
             }
             Err(e) => err_text(format!("[{}] 닫지 못했다: {e}", p.host)),
+        }
+    }
+
+    #[tool(description = "Windows 호스트의 프로세스를 끄고, 끄지 못하면 이유를 진단한다. 순서: 창 닫기 요청 → 기다림 → force=true 면 강제 종료 → 실패하면 진단. 진단은 「이미 끝났는데 다른 프로그램이 붙잡아 목록에 남은 껍데기(붙잡은 프로그램 이름 표시)」「관리자 권한(elevate=true 면 사용자 화면에 Windows 승인 창)」「보호됨(우회하지 않음)」을 가른다. Stop-Process·taskkill 이 Access is denied 로 실패할 때 쓴다. dry_run=true 는 진단만. 시스템 핵심 프로세스와 Claude·Claudy 는 거부한다.")]
+    async fn process_kill(&self, Parameters(p): Parameters<ProcessKillParams>) -> CallToolResult {
+        let host = match desk_host(&p.host) {
+            Ok(h) => h,
+            Err(e) => return err_text(e),
+        };
+        let name = p.name.as_deref().map(str::trim).unwrap_or("");
+        if p.pid.unwrap_or(0) == 0 && name.is_empty() {
+            return err_text("pid 또는 name 이 필요하다".into());
+        }
+        if !name.is_empty() && !name.chars().all(|c| c.is_alphanumeric() || "._- ".contains(c)) {
+            return err_text("name 은 실행 파일 이름만 쓴다(예 erponectp)".into());
+        }
+        let b = |v: Option<bool>| if v.unwrap_or(false) { "$true" } else { "$false" };
+        let wait = p.wait_sec.unwrap_or(5).clamp(0, 60) * 1000;
+        let pids = match p.pid.filter(|x| *x > 0) {
+            Some(x) => format!("@({x})"),
+            None => format!("@(([ClaudyDesk.P]::Find({})).Split(' ',[StringSplitOptions]::RemoveEmptyEntries) | % {{ [int]$_ }})", ps_q(name)),
+        };
+        let body = format!(
+            "{}
+$ids={pids}
+if (-not $ids) {{ '해당 프로세스가 없다'; exit 0 }}
+foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }} catch {{ \"pid $id \" + $_.Exception.InnerException.Message }}; '' }}",
+            desk_head_ps(),
+            b(p.force),
+            b(p.elevate),
+            b(p.dry_run),
+        );
+        let label = format!("{} force={} elevate={} dry_run={}", if name.is_empty() { p.pid.unwrap_or(0).to_string() } else { name.to_string() }, p.force.unwrap_or(false), p.elevate.unwrap_or(false), p.dry_run.unwrap_or(false));
+        let secs = if p.elevate.unwrap_or(false) { 200 } else { 90 };
+        match run_simple(&host, &body, secs).await {
+            Ok(out) => {
+                log_audit("process_kill", &p.host, &label, Some(0), 0, false);
+                ok_text(format!("[{}]\n{}", p.host, out.trim()))
+            }
+            Err(e) => err_text(format!("[{}] 처리하지 못했다: {e}", p.host)),
         }
     }
 

@@ -1090,4 +1090,215 @@ namespace ClaudyDesk
             GC.KeepAlive(mtx);
         }
     }
+
+    // ---- 프로세스 종료와 종료 실패 진단 (0.1.52). 사용자 권한으로 끄지 못한 프로세스를
+    // 「끝났는데 다른 프로그램이 붙잡은 껍데기」「관리자 권한」「보호됨」으로 가르고, 껍데기면 붙잡은 프로그램을 찾는다.
+    // 보안 제품의 보호를 우회하지 않는다. 관리자 종료는 사용자 화면의 Windows 승인 창(UAC)을 사용자가 직접 눌러야 한다.
+    public static class P
+    {
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr h, uint code);
+        [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int n);
+        [DllImport("kernel32.dll")] static extern int GetProcessId(IntPtr h);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool DuplicateHandle(IntPtr sp, IntPtr sh, IntPtr tp, out IntPtr th, uint access, bool inherit, uint opt);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr h, uint access, out IntPtr tok);
+        [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int cls, IntPtr buf, int len, out int ret);
+        [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint i);
+        [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+        [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int cls, IntPtr buf, int len, out int ret);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+        const uint QUERY_LIMITED = 0x1000, TERMINATE = 0x0001, SYNCHRONIZE = 0x00100000, DUP_HANDLE = 0x0040;
+        const uint STILL_ACTIVE = 259;
+        static readonly string[] Critical = { "system", "smss", "csrss", "wininit", "winlogon", "lsass", "services", "svchost", "lsaiso", "dwm", "fontdrvhost", "registry", "memcompression", "msmpeng", "explorer", "sihost", "ctfmon" };
+
+        public static bool IsCritical(string name)
+        {
+            string n = (name ?? "").ToLowerInvariant(); if (n.EndsWith(".exe")) n = n.Substring(0, n.Length - 4);
+            return Array.IndexOf(Critical, n) >= 0 || n.StartsWith("claude") || n == "claudy" || n == "claudymanager";
+        }
+
+        static string Exe(IntPtr h) { var sb = new StringBuilder(1024); int n = sb.Capacity; return QueryFullProcessImageName(h, 0, sb, ref n) ? sb.ToString() : ""; }
+
+        /// 무결성 수준. 0x2000 보통, 0x3000 높음(관리자), 0x4000 시스템. 읽지 못하면 -1
+        static int Integrity(IntPtr h)
+        {
+            IntPtr tok;
+            if (!OpenProcessToken(h, 0x0008, out tok)) return -1;
+            try
+            {
+                int len; GetTokenInformation(tok, 25, IntPtr.Zero, 0, out len);
+                if (len <= 0) return -1;
+                IntPtr buf = Marshal.AllocHGlobal(len);
+                try
+                {
+                    if (!GetTokenInformation(tok, 25, buf, len, out len)) return -1;
+                    IntPtr sid = Marshal.ReadIntPtr(buf);
+                    int cnt = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                    return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(cnt - 1)));
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+            }
+            finally { W.CloseHandle(tok); }
+        }
+
+        static string Level(int il) { return il < 0 ? "읽지 못함" : il >= 0x4000 ? "시스템" : il >= 0x3000 ? "관리자(높음)" : il >= 0x2000 ? "보통" : "낮음"; }
+
+        static int Threads(int pid)
+        {
+            int n = 0;
+            try { var p = Process.GetProcessById(pid); n = p.Threads.Count; p.Dispose(); } catch { n = -1; }
+            return n;
+        }
+
+        /// 이 pid 의 프로세스 핸들을 들고 있는 다른 프로세스 목록 "pid 이름" (같은 사용자 권한으로 열 수 있는 것만)
+        public static List<string> Holders(int pid)
+        {
+            var res = new List<string>();
+            IntPtr me = GetCurrentProcess(); int mypid = Process.GetCurrentProcess().Id;
+            // 프로세스 개체의 형식 번호를 알기 위해 자기 자신 핸들 하나를 연다
+            IntPtr probe = OpenProcess(QUERY_LIMITED, false, mypid);
+            int len = 1 << 22; IntPtr buf = IntPtr.Zero; int ret;
+            try
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    buf = Marshal.AllocHGlobal(len);
+                    int st = NtQuerySystemInformation(64, buf, len, out ret);
+                    if (st == 0) break;
+                    Marshal.FreeHGlobal(buf); buf = IntPtr.Zero;
+                    if ((uint)st != 0xC0000004) return res;
+                    len = Math.Max(len * 2, ret + 65536);
+                }
+                if (buf == IntPtr.Zero) return res;
+                long count = Marshal.ReadIntPtr(buf).ToInt64();
+                int esz = IntPtr.Size == 8 ? 40 : 28, off = IntPtr.Size * 2;
+                int typeIdx = -1;
+                for (long k = 0; k < count; k++)
+                {
+                    IntPtr e = new IntPtr(buf.ToInt64() + off + k * esz);
+                    long owner = Marshal.ReadIntPtr(e, IntPtr.Size).ToInt64();
+                    long hv = Marshal.ReadIntPtr(e, IntPtr.Size * 2).ToInt64();
+                    if (owner == mypid && hv == probe.ToInt64()) { typeIdx = Marshal.ReadInt16(e, IntPtr.Size * 3 + 4 + 2); break; }
+                }
+                if (typeIdx < 0) return res;
+                var seen = new HashSet<int>(); var openOwner = new Dictionary<long, IntPtr>();
+                for (long k = 0; k < count; k++)
+                {
+                    IntPtr e = new IntPtr(buf.ToInt64() + off + k * esz);
+                    long owner = Marshal.ReadIntPtr(e, IntPtr.Size).ToInt64();
+                    if (owner == mypid || owner == pid || owner <= 4) continue;
+                    if (Marshal.ReadInt16(e, IntPtr.Size * 3 + 4 + 2) != typeIdx) continue;
+                    if (seen.Contains((int)owner)) continue;
+                    IntPtr oh;
+                    if (!openOwner.TryGetValue(owner, out oh)) { oh = OpenProcess(DUP_HANDLE, false, (int)owner); openOwner[owner] = oh; }
+                    if (oh == IntPtr.Zero) continue;
+                    IntPtr dup;
+                    if (!DuplicateHandle(oh, Marshal.ReadIntPtr(e, IntPtr.Size * 2), me, out dup, QUERY_LIMITED, false, 0)) continue;
+                    if (GetProcessId(dup) == pid) { seen.Add((int)owner); string nm = "?"; try { nm = Process.GetProcessById((int)owner).ProcessName; } catch { } res.Add(owner + " " + nm); }
+                    W.CloseHandle(dup);
+                }
+                foreach (var h in openOwner.Values) if (h != IntPtr.Zero) W.CloseHandle(h);
+            }
+            finally { if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf); if (probe != IntPtr.Zero) W.CloseHandle(probe); }
+            return res;
+        }
+
+        /// 진단 한 줄 묶음. state: running·exited·gone·denied
+        public static string Diagnose(int pid, out string state)
+        {
+            var sb = new StringBuilder();
+            string name = "?"; try { name = Process.GetProcessById(pid).ProcessName; } catch { }
+            IntPtr h = OpenProcess(QUERY_LIMITED, false, pid);
+            if (h == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err == 87) { state = "gone"; return "pid " + pid + " 없음(이미 끝남)"; }
+                state = "denied";
+                return string.Format("pid {0} {1} · 조회 권한조차 거부(오류 {2}) · 보안 제품이나 시스템이 보호하는 프로세스로 판단. 우회하지 않음", pid, name, err);
+            }
+            try
+            {
+                uint code; GetExitCodeProcess(h, out code);
+                string exe = Exe(h); int il = Integrity(h); int th = Threads(pid);
+                sb.AppendFormat("pid {0} {1} · 경로 {2} · 권한 {3} · 스레드 {4}", pid, name, exe.Length > 0 ? exe : "(읽지 못함)", Level(il), th < 0 ? "?" : th.ToString());
+                if (code != STILL_ACTIVE || th == 0)
+                {
+                    state = "exited";
+                    var hs = Holders(pid);
+                    sb.AppendFormat("\n판정: 이미 끝났지만 다른 프로그램이 붙잡아 목록에 남은 껍데기(종료 코드 {0}). 끌 대상이 없고, 붙잡은 프로그램이 핸들을 놓거나 끝나면 사라진다", code);
+                    sb.Append("\n붙잡은 프로그램: " + (hs.Count > 0 ? string.Join(", ", hs.ToArray()) : "찾지 못함(관리자 권한 프로그램이거나 보안 제품일 수 있다)"));
+                }
+                else state = il >= 0x3000 ? "elevated" : "running";
+            }
+            finally { W.CloseHandle(h); }
+            return sb.ToString();
+        }
+
+        /// 종료. 창이 있으면 닫기 요청 → waitMs 대기 → force 면 강제 종료 → 실패하면 진단. elevate 면 관리자 종료를 사용자 승인 창으로 요청
+        public static string Kill(int pid, bool force, bool elevate, bool dryRun, int waitMs)
+        {
+            string name = "?"; try { name = Process.GetProcessById(pid).ProcessName; } catch { }
+            if (IsCritical(name)) throw new Exception("시스템 핵심 프로세스나 Claude·Claudy 는 끄지 않는다: " + name);
+            string state; string diag = Diagnose(pid, out state);
+            if (dryRun || state == "gone") return diag;
+            var sb = new StringBuilder(diag);
+            if (state == "exited") return sb.ToString();
+            if (state == "running" || state == "elevated")
+            {
+                int posted = 0;
+                foreach (var w in D.TopWindows(pid)) { PostMessage(w, 0x0010, IntPtr.Zero, IntPtr.Zero); posted++; }
+                if (posted > 0 && Wait(pid, waitMs)) return sb.Append("\n창 " + posted + "개에 닫기 요청 → 정상 종료").ToString();
+                if (posted > 0) sb.Append("\n창 " + posted + "개에 닫기 요청했으나 " + (waitMs / 1000) + "초 안에 끝나지 않음");
+                if (!force && !elevate) return sb.Append("\n강제 종료하려면 force=true").ToString();
+            }
+            if (force && state != "elevated")
+            {
+                IntPtr h = OpenProcess(TERMINATE | SYNCHRONIZE, false, pid);
+                int err = h == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+                if (h != IntPtr.Zero)
+                {
+                    bool ok = TerminateProcess(h, 1); if (!ok) err = Marshal.GetLastWin32Error();
+                    if (ok) WaitForSingleObject(h, 5000);
+                    W.CloseHandle(h);
+                    if (ok) { string st2; string after = Diagnose(pid, out st2); return sb.Append("\n강제 종료함 → " + (st2 == "gone" ? "사라짐" : after)).ToString(); }
+                }
+                sb.Append("\n강제 종료 거부(오류 " + err + ")");
+                string st3; sb.Append("\n다시 진단: " + Diagnose(pid, out st3));
+                if (st3 == "exited") return sb.ToString();
+            }
+            if (elevate)
+            {
+                var psi = new ProcessStartInfo("taskkill.exe", "/F /T /PID " + pid) { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+                try
+                {
+                    var p = Process.Start(psi); p.WaitForExit(120000);
+                    string st4; Diagnose(pid, out st4);
+                    sb.Append("\n관리자 종료(사용자 승인 창) → " + (st4 == "gone" ? "사라짐" : "남아 있음(" + st4 + ")"));
+                }
+                catch (System.ComponentModel.Win32Exception e) { sb.Append("\n관리자 종료 취소됨(사용자가 승인 창에서 거절했거나 창이 닫힘, " + e.NativeErrorCode + ")"); }
+            }
+            else if (state == "elevated") sb.Append("\n관리자 권한 프로세스라 사용자 권한으로는 끌 수 없음. elevate=true 로 부르면 사용자 화면에 Windows 승인 창이 뜬다");
+            return sb.ToString();
+        }
+
+        static bool Wait(int pid, int ms)
+        {
+            IntPtr h = OpenProcess(SYNCHRONIZE | QUERY_LIMITED, false, pid);
+            if (h == IntPtr.Zero) return true;
+            try { return WaitForSingleObject(h, (uint)ms) == 0; } finally { W.CloseHandle(h); }
+        }
+
+        /// 이름으로 pid 찾기("erponectp" 또는 "erponectp.exe")
+        public static string Find(string name)
+        {
+            string n = name.ToLowerInvariant(); if (n.EndsWith(".exe")) n = n.Substring(0, n.Length - 4);
+            var ids = new List<string>();
+            foreach (var p in Process.GetProcessesByName(n)) { ids.Add(p.Id.ToString()); p.Dispose(); }
+            return string.Join(" ", ids.ToArray());
+        }
+    }
 }
