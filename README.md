@@ -20,7 +20,7 @@ Claudy 는 PuTTY 같은 SSH 접속 프로그램의 역할을 Claude 채팅에서
 | 도구 | 기능 |
 |---|---|
 | `hosts_list` | 등록된 호스트 목록 |
-| `run_command` | 셸 명령 실행(출력, 종료 코드, 소요 시간) |
+| `run_command` | 셸 명령 실행(출력, 종료 코드, 소요 시간). 60초(`CLAUDY_INLINE_SEC`) 안에 안 끝나는 긴 명령은 백그라운드 작업으로 넘기고 job_id 를 돌려준다 |
 | `claude_ask` | 호스트의 Claude Code 에 작업 지시, 대화 이어가기 |
 | `job_start` · `job_status` · `job_list` | 백그라운드 작업 |
 | `file_copy` | 호스트 사이 파일·폴더 복사 |

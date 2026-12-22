@@ -44,8 +44,9 @@ def check(cond, label):
 
 
 class Client:
-    def __init__(self, home):
+    def __init__(self, home, extra_env=None):
         env = dict(os.environ, HOME=home, USERPROFILE=home)
+        env.update(extra_env or {})
         self.p = subprocess.Popen([BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, env=env)
         self.next_id = 1
@@ -93,15 +94,28 @@ def main():
     with open(argv_fake, "w") as f:
         f.write(FAKE_ARGV)
     os.chmod(argv_fake, 0o755)
+    if os.name == "nt":
+        # Windows 는 .py 를 바로 실행하지 못하므로 .cmd 래퍼로 띄운다.
+        # -X utf8: 가짜 claude 의 stdin 을 CP949 가 아닌 UTF-8 로 읽게 한다
+        def cmd_wrapper(script):
+            w = os.path.splitext(script)[0] + ".cmd"
+            with open(w, "w") as f:
+                f.write('@"%s" -I -X utf8 "%s" %%*\n' % (sys.executable, script))
+            return w
+        fake = cmd_wrapper(fake)
+        argv_fake = cmd_wrapper(argv_fake)
     cfg_dir = os.path.join(home, ".claudy")
     os.makedirs(cfg_dir, exist_ok=True)
+    # Windows 에는 sh 가 PATH 에 없을 수 있다. 시험 명령(sleep, echo, ;)은 PowerShell 에서도 같게 돈다
+    shell = "powershell" if os.name == "nt" else "sh"
+    # 경로는 TOML 작은따옴표(리터럴) 문자열로 쓴다. Windows 경로의 \U 등이 이스케이프로 해석되지 않게
     with open(os.path.join(cfg_dir, "hosts.toml"), "w") as f:
-        f.write('[[host]]\nname = "this-pc"\nkind = "local"\nshell = "sh"\n'
-                'claude = "%s"\nworkdir = ""\n\n' % fake)
-        f.write('[[host]]\nname = "argv-default"\nkind = "local"\nshell = "sh"\n'
-                'claude = "%s"\nclaude_permissions = "default"\n\n' % argv_fake)
-        f.write('[[host]]\nname = "argv-accept"\nkind = "local"\nshell = "sh"\n'
-                'claude = "%s"\nclaude_permissions = "accept_edits"\n' % argv_fake)
+        f.write('[[host]]\nname = "this-pc"\nkind = "local"\nshell = "%s"\n'
+                "claude = '%s'\nworkdir = \"\"\n\n" % (shell, fake))
+        f.write('[[host]]\nname = "argv-default"\nkind = "local"\nshell = "%s"\n'
+                "claude = '%s'\nclaude_permissions = \"default\"\n\n" % (shell, argv_fake))
+        f.write('[[host]]\nname = "argv-accept"\nkind = "local"\nshell = "%s"\n'
+                "claude = '%s'\nclaude_permissions = \"accept_edits\"\n" % (shell, argv_fake))
 
     c = Client(home)
     init = c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -111,8 +125,8 @@ def main():
 
     tools = c.send("tools/list")["result"]["tools"]
     names = sorted(t["name"] for t in tools)
-    check(names == sorted(["hosts_list", "run_command", "claude_ask", "job_start", "job_status", "job_list"]),
-          "tools/list 6개 확인: " + ",".join(names))
+    core = ["hosts_list", "run_command", "claude_ask", "job_start", "job_status", "job_list"]
+    check(all(n in names for n in core), "tools/list 기본 도구 6개 포함: " + ",".join(names))
 
     err, text = c.call("hosts_list", {})
     check(not err and "this-pc" in text, "hosts_list 에 this-pc 표시")
@@ -178,6 +192,8 @@ def main():
     status_file = json.loads(text_start)["status_file"] if job_id else None
     with open(status_file, encoding="utf-8") as f:
         st = json.load(f)
+    if sys.platform.startswith("linux"):
+        check(isinstance(st.get("pid_start"), int), "작업 상태 파일에 pid_start 기록(pid 재사용 판별)")
     check(isinstance(st.get("pid"), int) and st.get("pid") > 0, "작업 상태 파일에 pid 기록")
 
     dead = os.path.join(cfg_dir, "jobs", "deadjob01.json")
@@ -214,6 +230,33 @@ def main():
     check("hunter2" not in audit_text, "감사 로그에 비밀 값 없음")
 
     c.close()
+
+    # CL-24: 기다림 한도(CLAUDY_INLINE_SEC)를 넘는 run_command 는 백그라운드 작업으로 넘어간다
+    c2 = Client(home, {"CLAUDY_INLINE_SEC": "5"})
+    c2.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "smoke", "version": "0"}})
+    c2.send("notifications/initialized", notify=True)
+    err, text = c2.call("run_command", {"host": "this-pc", "command": "sleep 1; echo quick", "timeout_sec": 30})
+    check(not err and "quick" in text and "exit_code: 0" in text and "moved_to_job" not in text,
+          "CL-24 한도 안에 끝난 긴 제한 명령은 보통 결과")
+    err, text = c2.call("run_command", {"host": "this-pc", "command": "sleep 8; echo slow", "timeout_sec": 60})
+    moved = None
+    try:
+        moved = json.loads(text)
+    except Exception:
+        pass
+    check(not err and moved and moved.get("moved_to_job") is True and moved.get("waited_sec") == 5,
+          "CL-24 한도를 넘으면 job_id 로 전환")
+    done = ""
+    for _ in range(40):
+        err, done = c2.call("job_status", {"job_id": (moved or {}).get("job_id", "x")})
+        if '"finished": true' in done:
+            break
+        time.sleep(0.5)
+    check("slow" in done and '"exit_code": 0' in done, "CL-24 전환된 작업 완료 확인")
+    err, text = c2.call("run_command", {"host": "this-pc", "command": "echo short", "timeout_sec": 3})
+    check(not err and "short" in text and "moved_to_job" not in text, "CL-24 제한이 한도 이하면 기존 경로")
+    c2.close()
     print("\n%d 항목 실패" % len(failures))
     return 1 if failures else 0
 

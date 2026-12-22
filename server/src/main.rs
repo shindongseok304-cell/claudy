@@ -98,6 +98,26 @@ pub(crate) fn log_audit(tool: &str, host: &str, text: &str, exit_code: Option<i3
     );
 }
 
+/// run_command 가 기다리는 최대 시간. 원격 장치 연결이 약 80초에 끊기므로 기본 60초.
+/// 환경 변수 CLAUDY_INLINE_SEC(5~1800)로 바꿀 수 있다.
+fn inline_window() -> Duration {
+    inline_window_from(std::env::var("CLAUDY_INLINE_SEC").ok().as_deref())
+}
+
+fn inline_window_from(v: Option<&str>) -> Duration {
+    let n = v.and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(60).clamp(5, 1800);
+    Duration::from_secs(n)
+}
+
+/// 백그라운드로 돌렸다가 기다리는 동안 끝난 명령의 결과. 표준출력과 표준오류는 로그에 합쳐져 있다.
+fn format_inline_job(host: &str, code: Option<i32>, ms: u128, log: &str) -> String {
+    let code = code.map(|c| c.to_string()).unwrap_or_else(|| "없음".into());
+    format!(
+        "[host: {host}]\nexit_code: {code}\nduration_ms: {ms}\n--- output (stdout+stderr) ---\n{}",
+        util::truncate(&safety::redact(&util::decode_clixml(log))),
+    )
+}
+
 fn format_cmd(host: &str, cap: &Captured) -> String {
     let code = cap.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "없음".into());
     format!(
@@ -142,7 +162,7 @@ pub struct RunCommandParams {
     pub command: String,
     /// 작업 폴더. 비우면 호스트의 workdir, 그것도 없으면 사용자 홈
     pub cwd: Option<String>,
-    /// 제한 시간(초). 기본 120, 최대 1800
+    /// 제한 시간(초). 기본 120, 최대 1800. 60초(CLAUDY_INLINE_SEC)를 넘는 값이면 백그라운드 작업으로 실행하고 60초 안에 안 끝나면 job_id 를 돌려준다(queue 가 켜진 명령은 제외)
     pub timeout_sec: Option<u64>,
     /// true 면 같은 호스트의 창·화면 조작 호출(window_input, app_open, ego_run 등)과 순서를 맞춰 한 번에 하나씩 실행한다. 비우면 명령이나 그 명령이 부르는 .ps1 에 창 조작 함수(user32 등)가 있을 때 자동으로 켠다
     pub queue: Option<bool>,
@@ -429,6 +449,48 @@ impl Claudy {
         let limit = timeout(p.timeout_sec, 120, 1800);
         // queue 를 따로 주지 않으면, 창을 메시지로 다루는 명령·스크립트(user32 등)인지 보고 대기열을 자동으로 쓴다
         let use_q = p.queue.unwrap_or_else(|| gui_script(host.kind != "ssh", cwd_for_scan.as_deref(), &p.command));
+        let inline = inline_window();
+        // 시작 표시(start_marker)를 쓰는 호스트는 표시 제거와 재시도가 exec::run 에만 있으므로 보통 경로로 둔다
+        if !use_q && limit > inline && !plan.start_marker {
+            // CL-24: 호출 쪽(원격 장치 연결)이 약 80초에 응답을 끊으므로, 긴 명령은 백그라운드 작업으로 돌리고
+            // inline 초 동안만 기다린다. 그 안에 끝나면 보통 결과와 같게 돌려주고, 아니면 job_id 를 돌려준다.
+            // 대기열(queue)을 쓰는 창 조작 명령은 순서를 지켜야 하므로 이 경로를 쓰지 않는다.
+            let id = jobs::new_id();
+            let base = util::base_dir();
+            if let Err(e) = jobs::start(&base, &id, &p.host, "command", plan, false) {
+                log_audit("run_command", &p.host, &p.command, None, 0, false);
+                return err_text(e);
+            }
+            let started = std::time::Instant::now();
+            loop {
+                if let Ok(st) = jobs::read_status(&base, &id)
+                    && st["finished"].as_bool().unwrap_or(false)
+                {
+                    let code = st["exit_code"].as_i64().map(|c| c as i32);
+                    let ms = started.elapsed().as_millis();
+                    log_audit("run_command", &p.host, &p.command, code, ms, false);
+                    let log = std::fs::read_to_string(jobs::log_path(&base, &id)).unwrap_or_default();
+                    // 기다리는 동안 끝난 명령은 작업 목록에 남기지 않는다
+                    let _ = std::fs::remove_file(jobs::status_path(&base, &id));
+                    let _ = std::fs::remove_file(jobs::log_path(&base, &id));
+                    return ok_text(with_hint(format_inline_job(&p.host, code, ms, &log), host, &log));
+                }
+                if started.elapsed() >= inline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            log_audit("run_command", &p.host, &p.command, None, started.elapsed().as_millis(), false);
+            let tail = jobs::tail(&jobs::log_path(&base, &id), 30);
+            return ok_text(pretty(&json!({
+                "moved_to_job": true,
+                "job_id": id,
+                "host": p.host,
+                "waited_sec": inline.as_secs(),
+                "note": format!("{}초 안에 끝나지 않아 백그라운드 작업으로 계속 실행 중이다. job_status 로 결과를 확인한다. 이 경로에서는 timeout_sec 제한이 적용되지 않는다.", inline.as_secs()),
+                "log_tail": util::truncate(&safety::redact(&tail)),
+            })));
+        }
         let _q = if use_q { Some(queue::acquire(&p.host, "run_command").await) } else { None };
         match exec::run(&plan, limit).await {
             Ok(cap) => {
@@ -1125,7 +1187,7 @@ foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }}
         };
         let id = jobs::new_id();
         let base = util::base_dir();
-        if let Err(e) = jobs::start(&base, &id, &p.host, &p.kind, plan) {
+        if let Err(e) = jobs::start(&base, &id, &p.host, &p.kind, plan, true) {
             return err_text(e);
         }
         log_audit("job_start", &p.host, &text, None, 0, false);
@@ -1998,5 +2060,29 @@ mod gui_scan_tests {
         assert!(gui_script(true, Some(&cwd), "powershell -File tab.ps1 -Want 결재선"));
         assert!(!gui_script(false, Some(&cwd), "powershell -File tab.ps1"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+
+    #[test]
+    fn inline_window_default_and_bounds() {
+        assert_eq!(inline_window_from(None), Duration::from_secs(60));
+        assert_eq!(inline_window_from(Some("30")), Duration::from_secs(30));
+        assert_eq!(inline_window_from(Some("1")), Duration::from_secs(5));
+        assert_eq!(inline_window_from(Some("99999")), Duration::from_secs(1800));
+        assert_eq!(inline_window_from(Some("abc")), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn inline_job_format_has_exit_code() {
+        let s = format_inline_job("this-pc", Some(0), 1234, "hello");
+        assert!(s.contains("exit_code: 0"));
+        assert!(s.contains("duration_ms: 1234"));
+        assert!(s.contains("hello"));
+        let s2 = format_inline_job("h", None, 1, "");
+        assert!(s2.contains("exit_code: 없음"));
     }
 }

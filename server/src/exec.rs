@@ -626,12 +626,13 @@ mod tests {
         assert_eq!(addr, "127.0.0.1");
         assert_eq!(alias.as_deref(), Some("127.0.0.1"));
         // 원래 주소가 막히고 바깥 주소가 열려 있으면 바깥 주소
-        let l = std::net::TcpListener::bind("127.0.0.3:0").unwrap();
+        // (127.0.0.1 이외의 루프백 별칭은 Windows 보안 프로그램이 막기도 해서 열린 쪽은 127.0.0.1 로 둔다)
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let p = l.local_addr().unwrap().port();
         h.port = Some(p);
         h.host = Some("127.0.0.4".into());
-        h.alt_host = Some("127.0.0.3".into());
-        assert_eq!(pick_addr(&h).0, "127.0.0.3");
+        h.alt_host = Some("127.0.0.1".into());
+        assert_eq!(pick_addr(&h).0, "127.0.0.1");
         h.alt_host = None;
         assert_eq!(pick_addr(&h), ("127.0.0.4".to_string(), None));
     }
@@ -770,6 +771,8 @@ mod tests {
         h.startup = Some("cd ~/a\n\n# 주석\nsource x".into());
         let mut r = h.clone();
         r.kind = "ssh".into();
+        // Windows 의 this-pc 는 shell = powershell 이라 그대로 두면 Windows 원격 호스트로 판정된다
+        r.shell = None;
         r.host = Some("example.com".into());
         r.user = Some("u".into());
         r.run_as_root = Some(true);
