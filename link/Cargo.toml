@@ -1,0 +1,38 @@
+﻿[package]
+name = "claudy-link"
+version = "0.1.0"
+edition = "2024"
+description = "Claudy 湲곌린 ?곌껐. 援ш? 濡쒓렇?? 湲곌린 ?깅줉, 以묎컻 ?쒕쾭, 醫낅떒媛??뷀샇???듬줈"
+license = "MIT"
+
+[lib]
+name = "claudy_link"
+path = "src/lib.rs"
+
+[[bin]]
+name = "claudy-link"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23.1"
+ed25519-dalek = "3"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.3"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+snow = "0.10"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+ureq = { version = "3.6", default-features = false, features = ["native-tls", "json"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[profile.release]
+strip = true
+opt-level = 3

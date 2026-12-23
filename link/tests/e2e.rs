@@ -1,0 +1,422 @@
+//! 끝에서 끝까지 시험. 모의 로그인 서버, 중개 서버, 기기 실행기 여러 대를 한 프로세스에서 띄운다.
+//! 실제 구글 계정과 바깥 통신은 쓰지 않는다.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use claudy_link::agent::{self, Status};
+use claudy_link::idp::{self, MockIdp, MockOpts, Verifier};
+use claudy_link::relay::{self, RelayOpts};
+use claudy_link::store::{self, Store};
+use claudy_link::{oauth, util};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+
+struct Net {
+    idp: MockIdp,
+    relay: SocketAddr,
+}
+
+async fn net(opts: MockOpts, relay_audience: &str) -> Net {
+    let idp = idp::mock_idp(TcpListener::bind("127.0.0.1:0").await.unwrap(), opts).await.unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = l.local_addr().unwrap();
+    let v = Verifier::new(&idp.jwks_url(), &[idp.issuer()], relay_audience);
+    tokio::spawn(relay::serve(l, RelayOpts::new(v)));
+    Net { idp, relay }
+}
+
+struct Device {
+    store: Store,
+    public: String,
+    stop: watch::Sender<bool>,
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        let _ = std::fs::remove_dir_all(&self.store.dir);
+    }
+}
+
+fn new_store(net: &Net, name: &str, hint: &str) -> Store {
+    let dir = std::env::temp_dir().join(format!("claudy-link-e2e-{}", util::rand_token()));
+    let store = Store::open(Some(dir), true);
+    let mut s = store.settings();
+    s.relay_url = format!("ws://{}", net.relay);
+    s.client_id = "mock-client".into();
+    s.auth_url = net.idp.auth_url();
+    s.token_url = net.idp.token_url();
+    s.device_name = name.into();
+    s.login_hint = hint.into();
+    store.save_settings(&s).unwrap();
+    store
+}
+
+/// 브라우저 대신 로그인 주소를 따라가 되돌아오기 주소까지 간다
+async fn login(store: &Store) {
+    let s = store.settings();
+    let p = agent::provider(store, &s);
+    let t = oauth::login(&p, &s.login_hint, |u| {
+        let u = u.to_string();
+        std::thread::spawn(move || {
+            let _ = idp::http().get(&u).call();
+        });
+    })
+    .await
+    .unwrap();
+    store.secrets.set(store::SECRET_REFRESH, t.refresh_token.unwrap().as_bytes()).unwrap();
+}
+
+fn start(store: Store) -> Device {
+    let (_, public) = store.device_key().unwrap();
+    let (tx, rx) = watch::channel(false);
+    let st = store.clone();
+    tokio::spawn(async move {
+        let _ = agent::run(st, rx).await;
+    });
+    Device { store, public, stop: tx }
+}
+
+async fn device(net: &Net, name: &str, hint: &str) -> Device {
+    let store = new_store(net, name, hint);
+    login(&store).await;
+    start(store)
+}
+
+fn status(store: &Store) -> Status {
+    std::fs::read_to_string(store.status_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+async fn wait(store: &Store, what: &str, f: impl Fn(&Status) -> bool) -> Status {
+    for _ in 0..150 {
+        let st = status(store);
+        if f(&st) {
+            return st;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("기다리던 상태가 되지 않음: {what}. 마지막 상태 {:?}", status(store));
+}
+
+async fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port()
+}
+
+/// from 이 to 를 승인한다. 나가는 통로의 포트(ssh)를 돌려준다
+async fn approve(from: &Device, to: &Device, name: &str) -> u16 {
+    let port = free_port().await;
+    let mut peers = from.store.peers();
+    peers.approve(&to.public, name);
+    let i = peers.peers.iter().position(|p| p.public == to.public).unwrap();
+    peers.peers[i].ports = BTreeMap::from([("ssh".to_string(), port)]);
+    from.store.save_peers(&peers).unwrap();
+    port
+}
+
+async fn echo_server() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                loop {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if s.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// 받는 쪽 설정: ssh 서비스를 port 로, 받기 켬/끔
+fn serve_on(d: &Device, port: u16, accept: bool) {
+    let mut s = d.store.settings();
+    s.services = BTreeMap::from([("ssh".to_string(), port)]);
+    s.accept_incoming = accept;
+    d.store.save_settings(&s).unwrap();
+}
+
+async fn connect_retry(port: u16) -> TcpStream {
+    for _ in 0..100 {
+        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)).await {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("나가는 통로 포트 {port} 가 열리지 않음");
+}
+
+/// 통로로 data 를 보내고 그대로 돌아오는지 본다. 돌아온 바이트 수를 돌려준다(닫히면 그때까지)
+async fn round_trip(port: u16, data: &[u8]) -> usize {
+    let mut s = connect_retry(port).await;
+    let (mut r, mut w) = s.split();
+    let send = async {
+        let _ = w.write_all(data).await;
+    };
+    let recv = async {
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 65536];
+        while got.len() < data.len() {
+            match tokio::time::timeout(Duration::from_secs(10), r.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => got.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+        got
+    };
+    let (_, got) = tokio::join!(send, recv);
+    if got.len() == data.len() {
+        assert!(got == data, "돌아온 내용이 보낸 내용과 다름");
+    }
+    got.len()
+}
+
+fn connected(st: &Status) -> bool {
+    st.state == "연결됨"
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_devices_same_account_talk_both_ways() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    let (ea, eb) = (echo_server().await, echo_server().await);
+    serve_on(&a, ea, true);
+    serve_on(&b, eb, true);
+    // 서로의 목록에 보이고, 확인 번호가 양쪽에서 같다
+    let sa = wait(&a.store, "a 가 b 를 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == b.public && d.online)).await;
+    let sb = wait(&b.store, "b 가 a 를 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == a.public && d.online)).await;
+    let code_a = &sa.devices.iter().find(|d| d.public == b.public).unwrap().code;
+    let code_b = &sb.devices.iter().find(|d| d.public == a.public).unwrap().code;
+    assert_eq!(code_a, code_b);
+    assert!(!sa.devices[0].trusted);
+    assert_eq!(sa.email, "mock-shin@mock.invalid");
+    let a_to_b = approve(&a, &b, "pc-b").await;
+    let b_to_a = approve(&b, &a, "pc-a").await;
+    // 주소 없이 양방향
+    assert_eq!(round_trip(a_to_b, b"hello from a").await, 12);
+    assert_eq!(round_trip(b_to_a, b"hello from b").await, 12);
+    // 큰 자료도 그대로 온다(암호화 조각 경계)
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    assert_eq!(round_trip(a_to_b, &big).await, big.len());
+    // 동시에 여러 연결
+    let (x, y, z) = tokio::join!(round_trip(a_to_b, b"one"), round_trip(a_to_b, b"two2"), round_trip(b_to_a, b"three"));
+    assert_eq!((x, y, z), (3, 4, 5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn login_alone_does_not_grant_access() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    let eb = echo_server().await;
+    serve_on(&b, eb, true);
+    wait(&a.store, "a 가 b 를 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == b.public && d.online)).await;
+    // a 만 b 를 승인했다. b 는 a 를 승인하지 않았다 → 붙지 않는다
+    let a_to_b = approve(&a, &b, "pc-b").await;
+    assert_eq!(round_trip(a_to_b, b"should not pass").await, 0);
+    // b 가 a 를 승인해도, b 가 받기를 꺼 두면 붙지 않는다
+    approve(&b, &a, "pc-a").await;
+    serve_on(&b, eb, false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(round_trip(a_to_b, b"still closed").await, 0);
+    // 받기를 켜면 붙는다
+    serve_on(&b, eb, true);
+    assert_eq!(round_trip(a_to_b, b"open now").await, 8);
+    // 허용하지 않은 서비스는 거절한다(b 는 ssh 만 내준다)
+    let rdp = free_port().await;
+    let mut peers = a.store.peers();
+    peers.peers[0].ports.insert("rdp".into(), rdp);
+    a.store.save_peers(&peers).unwrap();
+    assert_eq!(round_trip(rdp, b"no rdp").await, 0);
+    // b 가 승인을 취소하면 다시 붙지 않는다
+    let mut pb = b.store.peers();
+    pb.remove(&a.public);
+    b.store.save_peers(&pb).unwrap();
+    assert_eq!(round_trip(a_to_b, b"revoked").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_accounts_are_invisible() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let c = device(&net, "pc-c", "other").await;
+    let ec = echo_server().await;
+    serve_on(&c, ec, true);
+    wait(&a.store, "a 연결", connected).await;
+    let sc = wait(&c.store, "c 연결", connected).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(status(&a.store).devices.is_empty());
+    assert!(sc.devices.is_empty());
+    // 키를 알아내 서로 승인해도 계정이 다르면 중개 서버가 이어 주지 않는다
+    let a_to_c = approve(&a, &c, "pc-c").await;
+    approve(&c, &a, "pc-a").await;
+    assert_eq!(round_trip(a_to_c, b"cross account").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forget_revokes_device() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    wait(&a.store, "a 가 b 를 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == b.public)).await;
+    wait(&b.store, "b 연결", connected).await;
+    store::write_json(&a.store.cmd_dir().join("x.json"), &agent::Command { forget: b.public.clone() }).unwrap();
+    wait(&b.store, "b 등록 해제", |s| s.state == "등록 해제됨").await;
+    assert!(b.store.refresh_token().is_none());
+    wait(&a.store, "a 목록에서 b 사라짐", |s| !s.devices.iter().any(|d| d.public == b.public)).await;
+    // 다시 로그인해도 같은 키로는 들어오지 못한다. 키를 새로 만들면 새 기기로 등록된다
+    login(&b.store).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(status(&b.store).state, "등록 해제됨");
+    let new_public = b.store.reset_device().unwrap();
+    agent::clear_revoked(&b.store);
+    assert_ne!(new_public, b.public);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn expired_refresh_token_asks_for_login_again() {
+    // 구글 앱이 Testing 상태일 때의 7일 만료를 4초로 줄여 흉내 낸다
+    let net = net(MockOpts { refresh_ttl: Some(4), ..MockOpts::default() }, "mock-client").await;
+    let store = new_store(&net, "pc-a", "shin");
+    login(&store).await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let a = start(store);
+    wait(&a.store, "다시 로그인 필요", |s| s.state == "다시 로그인 필요").await;
+    assert!(a.store.refresh_token().is_none());
+    // 다시 로그인하면 실행기가 알아서 붙는다
+    login(&a.store).await;
+    wait(&a.store, "다시 연결됨", connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn short_lived_id_token_is_renewed_without_dropping() {
+    // ID 토큰 수명을 302초로 두면 실행기는 붙자마자 갱신(Auth)을 보낸다
+    let net = net(MockOpts { id_ttl: 302, ..MockOpts::default() }, "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    wait(&a.store, "연결", connected).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(connected(&status(&a.store)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_rejects_token_for_another_app() {
+    // 중개 서버가 기대하는 클라이언트 ID 가 다르면 로그인 토큰을 받아 주지 않는다
+    let net = net(MockOpts::default(), "some-other-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let st = wait(&a.store, "연결 대기", |s| s.state == "연결 대기").await;
+    assert!(st.detail.contains("확인하지 못했습니다"), "{}", st.detail);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn logged_out_device_stays_local() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let store = new_store(&net, "pc-a", "shin");
+    let a = start(store);
+    let st = wait(&a.store, "로그인 안 됨", |s| s.state == "로그인 안 됨").await;
+    assert!(st.devices.is_empty());
+    // 로그인하면 붙고, 로그아웃하면 다시 떨어진다
+    login(&a.store).await;
+    wait(&a.store, "연결", connected).await;
+    a.store.secrets.delete(store::SECRET_REFRESH);
+    wait(&a.store, "로그아웃", |s| s.state == "로그인 안 됨").await;
+}
+
+/// 원격 화면 2단계. GRC 호스트(127.0.0.1 에서만 받음, 화면 보기 전용)와 GRC 뷰어 두 프로세스를
+/// desk 통로로 잇는다. GRC 실행 파일 폴더를 CLAUDY_GRC_BIN 으로 줄 때만 돈다. 입력 제어는 하지 않는다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grc_host_and_viewer_talk_through_desk_service() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let Some(bin) = std::env::var_os("CLAUDY_GRC_BIN").map(std::path::PathBuf::from) else {
+        eprintln!("CLAUDY_GRC_BIN 이 없어 건너뜀");
+        return;
+    };
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    let host_port = free_port().await;
+    let via = free_port().await;
+    for (from, to, port) in [(&a, &b, via), (&b, &a, free_port().await)] {
+        let mut peers = from.store.peers();
+        peers.approve(&to.public, "peer");
+        let i = peers.peers.iter().position(|p| p.public == to.public).unwrap();
+        peers.peers[i].ports = BTreeMap::from([("desk".to_string(), port)]);
+        from.store.save_peers(&peers).unwrap();
+    }
+    let mut s = b.store.settings();
+    s.services = BTreeMap::from([("desk".to_string(), host_port)]);
+    s.accept_incoming = true;
+    b.store.save_settings(&s).unwrap();
+
+    let data = std::env::temp_dir().join(format!("claudy-link-grc-{}", util::rand_token()));
+    let pw = format!("t-{}", util::rand_token());
+    let mut host = Command::new(bin.join("grc-host"))
+        .args(["--bind", "127.0.0.1", "--port", &host_port.to_string(), "--policy", "view", "--auto-accept", "--once", "--password", &pw, "--data-dir"])
+        .arg(data.join("host"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("grc-host 실행");
+    let out = host.stdout.take().unwrap();
+    let id = tokio::task::spawn_blocking(move || {
+        let mut id = String::new();
+        let mut lines = BufReader::new(out).lines().map_while(Result::ok);
+        for line in lines.by_ref() {
+            if line.contains("ID") && id.is_empty() {
+                id = line.chars().filter(|c| c.is_ascii_digit()).collect();
+            }
+            if line.contains("127.0.0.1:") && line.starts_with('[') {
+                break;
+            }
+        }
+        // 출력 관을 닫으면 호스트의 기록 쓰기가 막히므로 끝까지 읽어 버린다
+        std::thread::spawn(move || lines.for_each(drop));
+        id
+    })
+    .await
+    .unwrap();
+    assert_eq!(id.len(), 9, "호스트 ID 를 읽지 못함: {id}");
+    // 통로가 열릴 때까지 기다린다(붙었다 바로 끊으면 --once 호스트가 끝나므로 상태만 본다)
+    let mut offered = false;
+    for _ in 0..150 {
+        if status(&a.store).devices.iter().any(|d| d.online && d.offers.iter().any(|o| o == "desk")) {
+            offered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !offered {
+        let _ = host.kill();
+        panic!("상대가 desk 를 내주지 않음: {:?}", status(&a.store));
+    }
+    let addr = format!("127.0.0.1:{via}");
+    let vdir = data.join("viewer");
+    let run = tokio::task::spawn_blocking(move || {
+        Command::new(bin.join("grc-viewer"))
+            .args(["--id", &id, "--addr", &addr, "--password", &pw, "--request", "view", "--stats", "--wait", "5", "--no-history", "--data-dir"])
+            .arg(vdir)
+            .output()
+    });
+    let res = tokio::time::timeout(Duration::from_secs(40), run).await;
+    let _ = host.kill();
+    let _ = host.wait();
+    let _ = std::fs::remove_dir_all(&data);
+    let o = res.expect("뷰어가 40초 안에 끝나지 않음").unwrap().expect("grc-viewer 실행");
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    println!("{text}");
+    assert!(o.status.success(), "뷰어 실패: {text}");
+    assert!(!text.contains("받지 못함"), "화면이 통로를 건너오지 않음: {text}");
+}

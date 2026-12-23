@@ -1,0 +1,288 @@
+//! claudy-link 명령줄. 설정 앱이 이 실행 파일을 불러 쓴다.
+
+use std::path::PathBuf;
+
+use claudy_link::agent::{self, Command, Status, StatusDevice};
+use claudy_link::idp::{self, MockOpts, Verifier};
+use claudy_link::relay::{self, RelayOpts};
+use claudy_link::store::{self, SERVICES, Store};
+use claudy_link::{oauth, util};
+
+const HELP: &str = "claudy-link — Claudy 기기 연결
+
+쓰는 법: claudy-link [--dir 폴더] [--file-secrets] <명령>
+
+  agent                     실행기(로그인 유지, 통로 처리). 설정 앱이 띄운다
+  login                     구글 로그인(기본 브라우저)
+  logout                    로그아웃(이 PC 의 갱신 토큰 삭제)
+  status [--json]           상태와 기기 목록
+  approve <확인번호|지문>   기기 승인(두 PC 에서 확인 번호가 같은지 본 뒤)
+  remove <확인번호|지문>    이 PC 의 승인 취소
+  forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
+  accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
+  service <이름> <포트|off> 받을 때 내줄 서비스(ssh, rdp, desk)
+  set <항목> <값>           relay, client-id, auth-url, token-url, name, login-hint
+  set-client-secret         구글 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
+  reset-device              기기 키를 새로 만든다(등록 해제된 뒤 다시 등록)
+  relay --listen 주소 --client-id ID [--jwks-url U --issuer I] [--state 파일]
+  mock-idp --listen 주소 [--client-id ID] [--id-ttl 초] [--refresh-ttl 초]
+";
+
+fn opt(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn read_status(store: &Store) -> Status {
+    std::fs::read_to_string(store.status_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// 확인 번호, 지문, 공개 키 앞부분으로 기기 하나를 고른다
+fn pick(devs: &[StatusDevice], key: &str) -> Result<StatusDevice, String> {
+    let k = key.trim();
+    let hits: Vec<&StatusDevice> = devs
+        .iter()
+        .filter(|d| d.code == k || d.public == k || (k.len() >= 4 && (d.fingerprint.starts_with(k) || d.public.starts_with(k))) || d.name == k)
+        .collect();
+    match hits.len() {
+        1 => Ok(hits[0].clone()),
+        0 => Err(format!("`{k}` 에 맞는 기기가 없습니다. status 로 목록을 확인하세요")),
+        _ => Err(format!("`{k}` 에 맞는 기기가 여럿입니다. 지문을 더 길게 적으세요")),
+    }
+}
+
+fn print_status(st: &Status) {
+    println!("상태: {}{}", st.state, if st.detail.is_empty() { String::new() } else { format!(" ({})", st.detail) });
+    if !st.email.is_empty() {
+        println!("계정: {}", st.email);
+    }
+    println!("이 PC: {} [{}]", st.name, st.fingerprint);
+    println!("원격 접속 받기: {}", if st.accept_incoming { "켬" } else { "끔" });
+    let svc: Vec<String> = st.services.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    println!("내줄 서비스: {}", svc.join(", "));
+    if st.devices.is_empty() {
+        println!("다른 기기 없음");
+    }
+    for d in &st.devices {
+        let ports: Vec<String> = d.ports.iter().map(|(k, v)| format!("{k}→127.0.0.1:{v}")).collect();
+        println!(
+            "- {} [{}] {} {} 확인 번호 {} {}",
+            d.name,
+            d.fingerprint,
+            if d.online { "접속 중" } else { "꺼짐" },
+            if d.trusted { "승인함" } else { "승인 대기" },
+            d.code,
+            ports.join(" ")
+        );
+    }
+}
+
+async fn run(args: Vec<String>) -> Result<(), String> {
+    let dir = opt(&args, "--dir").map(PathBuf::from).or_else(|| std::env::var_os("CLAUDY_LINK_DIR").map(PathBuf::from));
+    let file_secrets = args.iter().any(|a| a == "--file-secrets") || std::env::var("CLAUDY_LINK_SECRETS").is_ok_and(|v| v == "file");
+    let store = Store::open(dir, file_secrets);
+    let mut rest: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" => i += 1,
+            "--file-secrets" => {}
+            _ => rest.push(args[i].clone()),
+        }
+        i += 1;
+    }
+    let cmd = rest.first().map(String::as_str).unwrap_or("");
+    let arg = |n: usize| rest.get(n).cloned().unwrap_or_default();
+    match cmd {
+        "agent" => {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                let _ = tx.send(true);
+                // 보내는 쪽이 사라지면 받는 쪽이 멈춘 것으로 보지 않게 붙들어 둔다
+                std::future::pending::<()>().await;
+            });
+            agent::run(store, rx).await
+        }
+        "login" => {
+            let s = store.settings();
+            let p = agent::provider(&store, &s);
+            println!("브라우저에서 구글 로그인을 마치세요.");
+            let t = oauth::login(&p, &s.login_hint, oauth::open_browser).await?;
+            let rt = t.refresh_token.ok_or("갱신 토큰을 받지 못했습니다. 구글 계정의 앱 접근 권한에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
+            store.secrets.set(store::SECRET_REFRESH, rt.as_bytes())?;
+            store.log("로그인함");
+            println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
+            Ok(())
+        }
+        "logout" => {
+            store.secrets.delete(store::SECRET_REFRESH);
+            store.log("로그아웃함");
+            println!("로그아웃했습니다.");
+            Ok(())
+        }
+        "status" => {
+            let mut st = read_status(&store);
+            if st.public.is_empty() {
+                let (_, public) = store.device_key()?;
+                st.public = public.clone();
+                st.fingerprint = util::fingerprint(&public);
+                st.state = "실행기 꺼짐".into();
+            } else if util::now_secs().saturating_sub(st.updated) > 60 && st.state != "꺼짐" {
+                st.detail = format!("실행기가 응답하지 않습니다(마지막 상태 {})", st.state);
+                st.state = "실행기 꺼짐".into();
+            }
+            if rest.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::to_string(&st).map_err(|e| e.to_string())?);
+            } else {
+                print_status(&st);
+            }
+            Ok(())
+        }
+        "approve" => {
+            let d = pick(&read_status(&store).devices, &arg(1))?;
+            let mut peers = store.peers();
+            peers.approve(&d.public, &d.name);
+            store.save_peers(&peers)?;
+            store.log(&format!("기기 승인 {} [{}]", d.name, d.fingerprint));
+            println!("{} [{}] 를 승인했습니다. 상대 PC 에서도 이 PC 를 승인해야 연결됩니다.", d.name, d.fingerprint);
+            Ok(())
+        }
+        "remove" => {
+            let d = pick(&read_status(&store).devices, &arg(1))?;
+            let mut peers = store.peers();
+            peers.remove(&d.public);
+            store.save_peers(&peers)?;
+            store.log(&format!("기기 승인 취소 {} [{}]", d.name, d.fingerprint));
+            println!("{} [{}] 의 승인을 취소했습니다.", d.name, d.fingerprint);
+            Ok(())
+        }
+        "forget" => {
+            let st = read_status(&store);
+            let public = if arg(1) == "me" {
+                store.device_key()?.1
+            } else {
+                let d = pick(&st.devices, &arg(1))?;
+                let mut peers = store.peers();
+                peers.remove(&d.public);
+                store.save_peers(&peers)?;
+                d.public
+            };
+            let file = store.cmd_dir().join(format!("{}.json", util::rand_token()));
+            store::write_json(&file, &Command { forget: public.clone() })?;
+            store.log(&format!("등록 해제 요청 [{}]", util::fingerprint(&public)));
+            println!("[{}] 의 등록 해제를 요청했습니다. 실행기가 중개 서버에 전합니다.", util::fingerprint(&public));
+            Ok(())
+        }
+        "accept" => {
+            let mut s = store.settings();
+            s.accept_incoming = match arg(1).as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("accept on 또는 accept off".into()),
+            };
+            store.save_settings(&s)?;
+            store.log(&format!("원격 접속 받기 {}", if s.accept_incoming { "켬" } else { "끔" }));
+            println!("원격 접속 받기를 {}.", if s.accept_incoming { "켰습니다" } else { "껐습니다" });
+            Ok(())
+        }
+        "service" => {
+            let name = arg(1);
+            if !SERVICES.contains(&name.as_str()) {
+                return Err(format!("서비스 이름은 {} 중 하나입니다", SERVICES.join(", ")));
+            }
+            let mut s = store.settings();
+            if arg(2) == "off" {
+                s.services.remove(&name);
+            } else {
+                let port: u16 = arg(2).parse().map_err(|_| "포트 번호가 올바르지 않습니다".to_string())?;
+                s.services.insert(name, port);
+            }
+            store.save_settings(&s)
+        }
+        "set" => {
+            let mut s = store.settings();
+            let v = arg(2);
+            match arg(1).as_str() {
+                "relay" => {
+                    if !(v.starts_with("wss://") || v.starts_with("ws://127.0.0.1") || v.starts_with("ws://localhost") || v.is_empty()) {
+                        return Err("중개 서버 주소는 wss:// 로 시작해야 합니다(이 PC 안 시험만 ws://127.0.0.1)".into());
+                    }
+                    s.relay_url = v
+                }
+                "client-id" => s.client_id = v,
+                "auth-url" => s.auth_url = v,
+                "token-url" => s.token_url = v,
+                "name" => s.device_name = v,
+                "login-hint" => s.login_hint = v,
+                other => return Err(format!("모르는 항목: {other}")),
+            }
+            store.save_settings(&s)
+        }
+        "set-client-secret" => {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+            let v = line.trim();
+            if v.is_empty() {
+                store.secrets.delete(store::SECRET_CLIENT);
+                println!("클라이언트 보안 값을 지웠습니다.");
+            } else {
+                store.secrets.set(store::SECRET_CLIENT, v.as_bytes())?;
+                println!("클라이언트 보안 값을 {}에 보관했습니다.", store.secrets.label());
+            }
+            Ok(())
+        }
+        "reset-device" => {
+            let public = store.reset_device()?;
+            agent::clear_revoked(&store);
+            store.log("기기 키를 새로 만듦");
+            println!("기기 키를 새로 만들었습니다 [{}]. 다른 기기에서 다시 승인해야 합니다.", util::fingerprint(&public));
+            Ok(())
+        }
+        "relay" => {
+            let listen = opt(&rest, "--listen").unwrap_or_else(|| "127.0.0.1:8787".into());
+            let client = opt(&rest, "--client-id").ok_or("--client-id 가 필요합니다")?;
+            let verifier = match opt(&rest, "--jwks-url") {
+                Some(j) => Verifier::new(&j, &[opt(&rest, "--issuer").ok_or("--jwks-url 을 쓰면 --issuer 도 필요합니다")?], &client),
+                None => Verifier::google(&client),
+            };
+            let mut opts = RelayOpts::new(verifier);
+            opts.state_file = opt(&rest, "--state").map(PathBuf::from);
+            let l = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen} 를 열지 못했습니다: {e}"))?;
+            eprintln!("relay: {listen} 에서 받는 중");
+            relay::serve(l, opts).await;
+            Ok(())
+        }
+        "mock-idp" => {
+            let listen = opt(&rest, "--listen").unwrap_or_else(|| "127.0.0.1:8788".into());
+            if !listen.starts_with("127.0.0.1:") {
+                return Err("모의 로그인 서버는 127.0.0.1 에서만 엽니다".into());
+            }
+            let mut o = MockOpts::default();
+            if let Some(c) = opt(&rest, "--client-id") {
+                o.audience = c;
+            }
+            if let Some(t) = opt(&rest, "--id-ttl").and_then(|v| v.parse().ok()) {
+                o.id_ttl = t;
+            }
+            o.refresh_ttl = opt(&rest, "--refresh-ttl").and_then(|v| v.parse().ok());
+            let l = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen} 를 열지 못했습니다: {e}"))?;
+            let m = idp::mock_idp(l, o).await.map_err(|e| e.to_string())?;
+            eprintln!("mock-idp: {} (시험 전용. 실제 계정과 무관)", m.issuer());
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+        _ => {
+            print!("{HELP}");
+            Ok(())
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = run(args).await {
+        eprintln!("claudy-link: {e}");
+        std::process::exit(1);
+    }
+}

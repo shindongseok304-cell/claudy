@@ -9,6 +9,7 @@ pub mod hwpguard;
 pub mod isolation;
 pub mod jobs;
 pub mod keyinstall;
+pub mod link;
 pub mod logs;
 pub mod model;
 pub mod paths;

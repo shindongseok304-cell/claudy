@@ -28,6 +28,8 @@ pub struct AppState {
     /// 역방향 터널(설정 앱이 떠 있는 동안 유지)
     pub tunnel: crate::tunnel::Tunnel,
     pub tunnel_error: String,
+    /// 기기 연결 실행기(로그인했을 때만 띄운다)
+    pub link: crate::link::Agent,
 }
 
 pub type Shared = Arc<Mutex<AppState>>;
@@ -50,6 +52,7 @@ impl AppState {
             hosts_mtime: None,
             tunnel: crate::tunnel::Tunnel::default(),
             tunnel_error: String::new(),
+            link: crate::link::Agent::default(),
         };
         st.load_hosts();
         match settings::load(&st.manager_file()) {
@@ -64,7 +67,14 @@ impl AppState {
         }
         st.notes = notes;
         st.apply_tunnel();
+        st.link.apply(&st.dd.dir);
         st
+    }
+
+    /// 앱을 끝낼 때 함께 띄운 프로세스를 정리한다
+    pub fn stop_background(&self) {
+        self.tunnel.stop();
+        self.link.stop();
     }
 
     /// 동작 설정과 호스트 목록으로 터널을 맞춘다
@@ -721,8 +731,45 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             v["fetched"] = json!(n);
             Ok(v)
         }
+        "link.add_host" => cmd_link_add_host(st, args),
+        c if c.starts_with("link.") => {
+            let (agent, dir) = {
+                let s = lock(st);
+                (s.link.clone(), s.dd.dir.clone())
+            };
+            crate::link::dispatch(&agent, &dir, c, args)
+        }
         other => Err(format!("알 수 없는 명령입니다: {other}")),
     }
+}
+
+/// 승인한 기기를 호스트 목록에 올린다. 주소는 이 PC 의 통로 포트(127.0.0.1)다
+fn cmd_link_add_host(st: &Shared, args: &Value) -> Result<Value, String> {
+    let dir = lock(st).dd.dir.clone();
+    let status = crate::link::status(&dir);
+    let public = arg_str(args, "public");
+    let dev = status["devices"]
+        .as_array()
+        .and_then(|a| a.iter().find(|d| d["public"] == public.as_str()))
+        .ok_or("기기를 찾을 수 없습니다")?;
+    if dev["trusted"] != true {
+        return Err("먼저 기기를 승인하세요".into());
+    }
+    let port = dev["ports"]["ssh"].as_u64().ok_or("이 기기로 가는 통로 포트가 없습니다")?;
+    let user = arg_str(args, "user");
+    if user.trim().is_empty() {
+        return Err("상대 PC 의 사용자 이름을 적어 주세요".into());
+    }
+    let mut name = arg_str(args, "name");
+    if name.trim().is_empty() {
+        name = dev["name"].as_str().unwrap_or("기기").to_string();
+    }
+    let mut host = json!({"name": name, "kind": "ssh", "host": "127.0.0.1", "port": port.to_string(), "user": user.trim(), "accept_new_host_key": true});
+    if args.get("windows").and_then(Value::as_bool) == Some(true) {
+        host["shell"] = json!("powershell");
+        host["desktop"] = json!(true);
+    }
+    cmd_hosts_save(&mut lock(st), &json!({"original": "", "host": host}))
 }
 
 #[cfg(test)]

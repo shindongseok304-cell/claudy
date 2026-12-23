@@ -1,0 +1,629 @@
+//! 기기 실행기. 로그인 상태를 유지하며 중개 서버에 붙어 있고,
+//! 승인한 기기로 나가는 통로(이 PC 의 127.0.0.1 포트)와 들어오는 통로를 처리한다.
+//!
+//! 들어오는 통로는 다음을 모두 만족해야 열린다.
+//! 1. 이 PC 에서 「원격 접속 받기」를 켰다(기본 꺼짐)
+//! 2. 상대 기기 키가 이 PC 의 승인 목록에 있다(핸드셰이크로 확인한 키)
+//! 3. 요청한 서비스가 이 PC 의 허용 서비스에 있다
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::noise;
+use crate::oauth::{self, Provider, RefreshError};
+use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
+use crate::store::{Peers, SERVICES, Settings, Store};
+use crate::util;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct StatusDevice {
+    pub public: String,
+    pub fingerprint: String,
+    pub name: String,
+    pub online: bool,
+    /// 이 PC 가 승인한 기기인가
+    pub trusted: bool,
+    /// 승인할 때 두 PC 화면에서 같아야 하는 확인 번호
+    pub code: String,
+    pub offers: Vec<String>,
+    /// 승인한 기기로 나가는 통로의 이 PC 쪽 포트
+    pub ports: BTreeMap<String, u16>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Status {
+    /// 로그인 안 됨 | 설정 필요 | 연결 중 | 연결됨 | 다시 로그인 필요 | 등록 해제됨 | 연결 대기
+    pub state: String,
+    pub detail: String,
+    pub email: String,
+    pub relay: String,
+    pub public: String,
+    pub fingerprint: String,
+    pub name: String,
+    pub accept_incoming: bool,
+    pub services: BTreeMap<String, u16>,
+    pub devices: Vec<StatusDevice>,
+    pub updated: u64,
+    pub pid: u32,
+}
+
+/// 실행기에 맡기는 일(cmd 폴더의 파일 하나)
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Command {
+    /// 계정의 기기 목록에서 지울 기기 키
+    #[serde(default)]
+    pub forget: String,
+}
+
+struct ChanInfo {
+    id: String,
+    token: String,
+}
+
+type ConnReq = (String, oneshot::Sender<Result<ChanInfo, String>>);
+
+struct Ctx {
+    store: Store,
+    private: Vec<u8>,
+    public: String,
+    relay: String,
+    conn_tx: mpsc::UnboundedSender<ConnReq>,
+}
+
+enum End {
+    Stop,
+    Reconnect(String),
+    Revoked,
+    Changed,
+}
+
+fn stamp(p: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn jwt_exp(token: &str) -> u64 {
+    token
+        .split('.')
+        .nth(1)
+        .and_then(util::unb64)
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("exp").and_then(|e| e.as_u64()))
+        .unwrap_or(0)
+}
+
+pub fn provider(store: &Store, s: &Settings) -> Provider {
+    Provider { auth_url: s.auth(), token_url: s.token(), client_id: s.client(), client_secret: store.client_secret() }
+}
+
+fn revoked_path(store: &Store) -> std::path::PathBuf {
+    store.dir.join("revoked")
+}
+
+pub fn is_revoked(store: &Store) -> bool {
+    revoked_path(store).exists()
+}
+
+pub fn clear_revoked(store: &Store) {
+    let _ = std::fs::remove_file(revoked_path(store));
+}
+
+fn base_status(store: &Store, public: &str, s: &Settings, state: &str, detail: &str) -> Status {
+    Status {
+        state: state.into(),
+        detail: detail.into(),
+        relay: s.relay(),
+        public: public.into(),
+        fingerprint: util::fingerprint(public),
+        name: s.name(),
+        accept_incoming: s.accept_incoming,
+        services: s.services.clone(),
+        updated: util::now_secs(),
+        pid: std::process::id(),
+        devices: device_rows(public, &[], &store.peers()),
+        ..Default::default()
+    }
+}
+
+/// 중개 서버가 알려 준 기기와 이 PC 의 승인 목록을 합쳐 화면용 목록을 만든다
+fn device_rows(me: &str, relay: &[DeviceInfo], peers: &Peers) -> Vec<StatusDevice> {
+    let mut rows: Vec<StatusDevice> = relay
+        .iter()
+        .filter(|d| d.public != me)
+        .map(|d| {
+            let p = peers.get(&d.public);
+            StatusDevice {
+                public: d.public.clone(),
+                fingerprint: util::fingerprint(&d.public),
+                name: d.name.clone(),
+                online: d.online,
+                trusted: p.is_some(),
+                code: util::pair_code(me, &d.public),
+                offers: d.offers.clone(),
+                ports: p.map(|p| p.ports.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    for p in &peers.peers {
+        if !rows.iter().any(|r| r.public == p.public) {
+            rows.push(StatusDevice {
+                public: p.public.clone(),
+                fingerprint: util::fingerprint(&p.public),
+                name: p.name.clone(),
+                online: false,
+                trusted: true,
+                code: util::pair_code(me, &p.public),
+                offers: Vec::new(),
+                ports: p.ports.clone(),
+            });
+        }
+    }
+    rows
+}
+
+fn write_status(store: &Store, st: &Status) {
+    let _ = crate::store::write_json(&store.status_path(), st);
+}
+
+async fn pause(stop: &mut watch::Receiver<bool>, secs: u64) -> bool {
+    tokio::select! {
+        _ = stop.changed() => {}
+        _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
+    }
+    *stop.borrow()
+}
+
+/// 실행기를 돌린다. stop 이 true 가 되면 끝난다
+pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), String> {
+    // 같은 보관 폴더로는 실행기를 하나만 띄운다(둘이 뜨면 중개 서버에서 서로를 밀어낸다)
+    let _ = std::fs::create_dir_all(&store.dir);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(store.dir.join("agent.lock"))
+        .map_err(|e| format!("잠금 파일을 열지 못했습니다: {e}"))?;
+    if lock.try_lock().is_err() {
+        return Err("실행기가 이미 떠 있습니다".into());
+    }
+    let (private, public) = store.device_key()?;
+    store.log(&format!("실행기 시작 기기 {}", util::fingerprint(&public)));
+    let mut backoff = 2u64;
+    let mut relogin = false;
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        let s = store.settings();
+        if is_revoked(&store) {
+            write_status(&store, &base_status(&store, &public, &s, "등록 해제됨", "다른 기기에서 이 PC 의 등록을 해제했습니다. 다시 쓰려면 기기를 새로 등록하세요"));
+            if pause(&mut stop, 3).await {
+                break;
+            }
+            continue;
+        }
+        if s.relay().is_empty() || s.client().is_empty() {
+            write_status(&store, &base_status(&store, &public, &s, "설정 필요", "중개 서버 주소와 구글 클라이언트 ID 가 필요합니다"));
+            if pause(&mut stop, 3).await {
+                break;
+            }
+            continue;
+        }
+        let Some(rt) = store.refresh_token() else {
+            // 만료로 지운 경우에는 다시 로그인할 때까지 그 안내를 유지한다
+            if !relogin {
+                write_status(&store, &base_status(&store, &public, &s, "로그인 안 됨", ""));
+            }
+            if pause(&mut stop, 1).await {
+                break;
+            }
+            continue;
+        };
+        relogin = false;
+        write_status(&store, &base_status(&store, &public, &s, "연결 중", ""));
+        let p = provider(&store, &s);
+        let rt2 = rt.clone();
+        let p2 = p.clone();
+        let tokens = tokio::task::spawn_blocking(move || oauth::refresh(&p2, &rt2)).await.map_err(|e| e.to_string())?;
+        let id_token = match tokens {
+            Ok(t) => {
+                // 로그인 서버가 갱신 토큰을 바꿔 주면 새 값으로 바꿔 둔다
+                if let Some(n) = t.refresh_token.filter(|n| *n != rt) {
+                    let _ = store.secrets.set(crate::store::SECRET_REFRESH, n.as_bytes());
+                }
+                t.id_token
+            }
+            Err(RefreshError::Expired) => {
+                store.secrets.delete(crate::store::SECRET_REFRESH);
+                store.log("갱신 토큰이 만료되었거나 취소됨. 다시 로그인 필요");
+                relogin = true;
+                write_status(&store, &base_status(&store, &public, &s, "다시 로그인 필요", "로그인 기간이 끝났습니다. 다시 로그인하세요"));
+                if pause(&mut stop, 2).await {
+                    break;
+                }
+                continue;
+            }
+            Err(RefreshError::Temporary(m)) => {
+                store.log(&format!("로그인 갱신 실패: {m}"));
+                write_status(&store, &base_status(&store, &public, &s, "연결 대기", &m));
+                if pause(&mut stop, backoff).await {
+                    break;
+                }
+                backoff = (backoff * 2).min(60);
+                continue;
+            }
+        };
+        let (conn_tx, conn_rx) = mpsc::unbounded_channel::<ConnReq>();
+        let ctx = Arc::new(Ctx { store: store.clone(), private: private.clone(), public: public.clone(), relay: s.relay(), conn_tx });
+        match session(ctx, s.clone(), p, rt, id_token, conn_rx, &mut stop).await {
+            End::Stop => break,
+            End::Revoked => {
+                let _ = std::fs::write(revoked_path(&store), b"");
+                store.secrets.delete(crate::store::SECRET_REFRESH);
+                store.log("이 기기는 등록 해제되었다");
+            }
+            End::Changed => {
+                backoff = 2;
+            }
+            End::Reconnect(m) => {
+                store.log(&format!("중개 서버 연결 끊김: {m}"));
+                write_status(&store, &base_status(&store, &public, &s, "연결 대기", &m));
+                if pause(&mut stop, backoff).await {
+                    break;
+                }
+                backoff = (backoff * 2).min(60);
+            }
+        }
+    }
+    let s = store.settings();
+    write_status(&store, &base_status(&store, &public, &s, "꺼짐", ""));
+    store.log("실행기 끝");
+    Ok(())
+}
+
+struct Session {
+    ctx: Arc<Ctx>,
+    email: String,
+    devices: Vec<DeviceInfo>,
+    listeners: HashMap<(String, String), JoinHandle<()>>,
+}
+
+impl Session {
+    fn publish(&self, s: &Settings) {
+        let mut st = base_status(&self.ctx.store, &self.ctx.public, s, "연결됨", "");
+        st.email = self.email.clone();
+        st.devices = device_rows(&self.ctx.public, &self.devices, &self.ctx.store.peers());
+        write_status(&self.ctx.store, &st);
+    }
+
+    /// 승인 목록에 맞춰 나가는 통로의 포트를 연다. 목록에서 빠진 기기의 포트는 닫는다
+    fn reconcile(&mut self) {
+        let peers = self.ctx.store.peers();
+        let mut want: HashMap<(String, String), u16> = HashMap::new();
+        for p in &peers.peers {
+            for (svc, port) in &p.ports {
+                if SERVICES.contains(&svc.as_str()) {
+                    want.insert((p.public.clone(), svc.clone()), *port);
+                }
+            }
+        }
+        self.listeners.retain(|k, h| {
+            let keep = want.contains_key(k) && !h.is_finished();
+            if !keep {
+                h.abort();
+            }
+            keep
+        });
+        for (k, port) in want {
+            if !self.listeners.contains_key(&k) {
+                let h = tokio::spawn(listen(self.ctx.clone(), k.0.clone(), k.1.clone(), port));
+                self.listeners.insert(k, h);
+            }
+        }
+    }
+
+    fn close_all(&mut self) {
+        for (_, h) in self.listeners.drain() {
+            h.abort();
+        }
+    }
+}
+
+async fn session(
+    ctx: Arc<Ctx>,
+    mut settings: Settings,
+    provider: Provider,
+    refresh_token: String,
+    id_token: String,
+    mut conn_rx: mpsc::UnboundedReceiver<ConnReq>,
+    stop: &mut watch::Receiver<bool>,
+) -> End {
+    let url = format!("{}/v1/control", ctx.relay);
+    let ws = match tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str())).await {
+        Ok(Ok((ws, _))) => ws,
+        Ok(Err(e)) => return End::Reconnect(format!("중개 서버에 닿지 못했습니다: {e}")),
+        Err(_) => return End::Reconnect("중개 서버가 응답하지 않습니다".into()),
+    };
+    let (mut tx, mut rx) = ws.split();
+    // 로그인 갱신과 접속 사이에 바뀐 설정을 놓치지 않도록, 표시를 먼저 찍고 설정을 다시 읽는다
+    let mut seen = (stamp(&ctx.store.settings_path()), stamp(&ctx.store.peers_path()));
+    let fresh = ctx.store.settings();
+    if fresh.relay() != settings.relay() || fresh.client() != settings.client() {
+        return End::Changed;
+    }
+    settings = fresh;
+    let hello = ToRelay::Hello { v: crate::PROTOCOL, token: id_token.clone(), public: ctx.public.clone(), name: settings.name(), offers: settings.offers() };
+    if tx.send(Message::text(serde_json::to_string(&hello).unwrap_or_default())).await.is_err() {
+        return End::Reconnect("중개 서버에 보내지 못했습니다".into());
+    }
+    let mut exp = jwt_exp(&id_token);
+    let mut sess = Session { ctx: ctx.clone(), email: String::new(), devices: Vec::new(), listeners: HashMap::new() };
+    let mut pending: HashMap<u64, oneshot::Sender<Result<ChanInfo, String>>> = HashMap::new();
+    let mut next_rid = 1u64;
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let mut ticks = 0u64;
+    let mut welcomed = false;
+    let end = loop {
+        tokio::select! {
+            _ = stop.changed() => {
+                if *stop.borrow() {
+                    break End::Stop;
+                }
+            }
+            req = conn_rx.recv() => {
+                let Some((to, reply)) = req else { break End::Stop };
+                let rid = next_rid;
+                next_rid += 1;
+                pending.insert(rid, reply);
+                let m = ToRelay::Connect { rid, to };
+                if tx.send(Message::text(serde_json::to_string(&m).unwrap_or_default())).await.is_err() {
+                    break End::Reconnect("중개 서버에 보내지 못했습니다".into());
+                }
+            }
+            msg = rx.next() => {
+                let text = match msg {
+                    Some(Ok(Message::Text(t))) => t,
+                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+                    Some(Ok(_)) | None => break End::Reconnect("중개 서버가 연결을 닫았습니다".into()),
+                    Some(Err(e)) => break End::Reconnect(format!("{e}")),
+                };
+                let Ok(m) = serde_json::from_str::<FromRelay>(text.as_str()) else { continue };
+                match m {
+                    FromRelay::Welcome { email, devices, .. } => {
+                        welcomed = true;
+                        sess.email = email;
+                        sess.devices = devices;
+                        sess.reconcile();
+                        sess.publish(&settings);
+                        ctx.store.log("중개 서버에 연결됨");
+                    }
+                    FromRelay::Devices { devices } => {
+                        sess.devices = devices;
+                        sess.publish(&settings);
+                    }
+                    FromRelay::Chan { rid, id, token, peer, initiator } => {
+                        if initiator {
+                            if let Some(r) = pending.remove(&rid) {
+                                let _ = r.send(Ok(ChanInfo { id, token }));
+                            }
+                        } else {
+                            tokio::spawn(incoming(ctx.clone(), ChanInfo { id, token }, peer));
+                        }
+                    }
+                    FromRelay::ConnectErr { rid, msg } => {
+                        if let Some(r) = pending.remove(&rid) {
+                            let _ = r.send(Err(msg));
+                        }
+                    }
+                    FromRelay::Revoked => break End::Revoked,
+                    FromRelay::Error { msg } => break End::Reconnect(msg),
+                    FromRelay::Pong => {}
+                }
+            }
+            _ = tick.tick() => {
+                ticks += 1;
+                // 로그아웃했거나 다른 계정으로 로그인했으면 다시 붙는다
+                if ctx.store.refresh_token().as_deref() != Some(refresh_token.as_str()) {
+                    break End::Changed;
+                }
+                let now = (stamp(&ctx.store.settings_path()), stamp(&ctx.store.peers_path()));
+                if now.0 != seen.0 {
+                    let n = ctx.store.settings();
+                    if n.relay() != ctx.relay || n.client() != provider.client_id || n.token() != provider.token_url {
+                        break End::Changed;
+                    }
+                    settings = n;
+                    let m = ToRelay::Update { name: settings.name(), offers: settings.offers() };
+                    let _ = tx.send(Message::text(serde_json::to_string(&m).unwrap_or_default())).await;
+                }
+                if now != seen {
+                    seen = now;
+                    sess.reconcile();
+                    if welcomed {
+                        sess.publish(&settings);
+                    }
+                }
+                // 맡겨진 일(등록 해제 요청)을 처리한다
+                if let Ok(rd) = std::fs::read_dir(ctx.store.cmd_dir()) {
+                    for f in rd.flatten() {
+                        let cmd = std::fs::read_to_string(f.path()).ok().and_then(|t| serde_json::from_str::<Command>(&t).ok());
+                        let _ = std::fs::remove_file(f.path());
+                        if let Some(c) = cmd.filter(|c| !c.forget.is_empty()) {
+                            let m = ToRelay::Forget { public: c.forget };
+                            let _ = tx.send(Message::text(serde_json::to_string(&m).unwrap_or_default())).await;
+                        }
+                    }
+                }
+                if ticks % 12 == 0 {
+                    let _ = tx.send(Message::text(serde_json::to_string(&ToRelay::Ping).unwrap_or_default())).await;
+                    if welcomed {
+                        sess.publish(&settings);
+                    }
+                }
+                // ID 토큰이 끝나기 5분 전에 새로 받아 알린다
+                if exp != 0 && util::now_secs() + 300 >= exp {
+                    let (p2, rt2) = (provider.clone(), refresh_token.clone());
+                    match tokio::task::spawn_blocking(move || oauth::refresh(&p2, &rt2)).await {
+                        Ok(Ok(t)) => {
+                            exp = jwt_exp(&t.id_token);
+                            let m = ToRelay::Auth { token: t.id_token };
+                            let _ = tx.send(Message::text(serde_json::to_string(&m).unwrap_or_default())).await;
+                        }
+                        Ok(Err(RefreshError::Expired)) => break End::Changed,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    };
+    sess.close_all();
+    for (_, r) in pending.drain() {
+        let _ = r.send(Err("중개 서버 연결이 끊겼습니다".into()));
+    }
+    let _ = tx.close().await;
+    end
+}
+
+/// 나가는 통로의 이 PC 쪽 문. 127.0.0.1 에서만 받는다
+async fn listen(ctx: Arc<Ctx>, peer: String, service: String, port: u16) {
+    let l = match TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            ctx.store.log(&format!("포트 {port} 를 열지 못했습니다({service}): {e}"));
+            return;
+        }
+    };
+    loop {
+        let Ok((tcp, _)) = l.accept().await else { break };
+        let (ctx, peer, service) = (ctx.clone(), peer.clone(), service.clone());
+        tokio::spawn(async move {
+            if let Err(e) = outgoing(&ctx, tcp, &peer, &service).await {
+                ctx.store.log(&format!("나가는 통로 실패 {} {service}: {e}", util::fingerprint(&peer)));
+            }
+        });
+    }
+}
+
+async fn open_data(ctx: &Ctx, ch: &ChanInfo) -> Result<noise::Ws, String> {
+    let url = format!("{}/v1/chan", ctx.relay);
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str()))
+        .await
+        .map_err(|_| "중개 서버가 응답하지 않습니다".to_string())?
+        .map_err(|e| format!("중개 서버에 닿지 못했습니다: {e}"))?;
+    let join = Join { id: ch.id.clone(), token: ch.token.clone() };
+    ws.send(Message::text(serde_json::to_string(&join).unwrap_or_default())).await.map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+async fn outgoing(ctx: &Ctx, tcp: TcpStream, peer: &str, service: &str) -> Result<(), String> {
+    let _ = tcp.set_nodelay(true);
+    let (rtx, rrx) = oneshot::channel();
+    ctx.conn_tx.send((peer.to_string(), rtx)).map_err(|_| "실행기가 중개 서버에 붙어 있지 않습니다".to_string())?;
+    let ch = tokio::time::timeout(Duration::from_secs(15), rrx)
+        .await
+        .map_err(|_| "중개 서버가 응답하지 않습니다".to_string())?
+        .map_err(|_| "중개 서버 연결이 끊겼습니다".to_string())??;
+    let ws = open_data(ctx, &ch).await?;
+    let mut chan = noise::handshake(ws, true, &ctx.private).await?;
+    // 중개 서버가 다른 기기를 이어 주었으면 여기서 걸린다
+    if chan.remote != peer {
+        chan.close().await;
+        return Err("상대 기기 키가 승인한 키와 다릅니다. 연결하지 않았습니다".into());
+    }
+    chan.send_ctrl(&serde_json::json!({ "open": service })).await?;
+    let reply = chan.recv_ctrl().await?;
+    if reply.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let why = reply.get("err").and_then(|v| v.as_str()).unwrap_or("받는 쪽이 거절했습니다").to_string();
+        chan.close().await;
+        return Err(why);
+    }
+    chan.pump(tcp).await;
+    Ok(())
+}
+
+async fn incoming(ctx: Arc<Ctx>, ch: ChanInfo, claimed: String) {
+    let r = async {
+        let peers = ctx.store.peers();
+        // 승인하지 않은 기기의 요청은 통로를 열지도 않는다
+        if !peers.trusted(&claimed) {
+            return Err("승인하지 않은 기기".to_string());
+        }
+        let ws = open_data(&ctx, &ch).await?;
+        let mut chan = noise::handshake(ws, false, &ctx.private).await?;
+        let Some(peer) = peers.get(&chan.remote).cloned() else {
+            chan.close().await;
+            return Err("핸드셰이크로 확인한 키가 승인 목록에 없음".to_string());
+        };
+        let s = ctx.store.settings();
+        let req = chan.recv_ctrl().await?;
+        let service = req.get("open").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let refuse = |why: &str| serde_json::json!({ "ok": false, "err": why });
+        if !s.accept_incoming {
+            let _ = chan.send_ctrl(&refuse("받는 PC 가 원격 접속 받기를 꺼 두었습니다")).await;
+            chan.close().await;
+            return Err(format!("{} 의 요청을 거절(받기 꺼짐)", peer.name));
+        }
+        let port = s.services.get(&service).copied().filter(|_| SERVICES.contains(&service.as_str()));
+        let Some(port) = port else {
+            let _ = chan.send_ctrl(&refuse("받는 PC 가 이 서비스를 허용하지 않습니다")).await;
+            chan.close().await;
+            return Err(format!("{} 의 요청을 거절(서비스 {service} 불허)", peer.name));
+        };
+        let tcp = match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(("127.0.0.1", port))).await {
+            Ok(Ok(t)) => t,
+            _ => {
+                let _ = chan.send_ctrl(&refuse("받는 PC 에서 그 서비스가 켜져 있지 않습니다")).await;
+                chan.close().await;
+                return Err(format!("{service} 포트 {port} 에 붙지 못함"));
+            }
+        };
+        let _ = tcp.set_nodelay(true);
+        chan.send_ctrl(&serde_json::json!({ "ok": true })).await?;
+        ctx.store.log(&format!("들어옴 시작 {} ({}) {service}", peer.name, util::fingerprint(&peer.public)));
+        let (up, down) = chan.pump(tcp).await;
+        ctx.store.log(&format!("들어옴 끝 {} {service} 보냄 {up} 받음 {down}", peer.name));
+        Ok(())
+    }
+    .await;
+    if let Err(e) = r {
+        ctx.store.log(&format!("들어오는 통로 거절 또는 실패: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_merge_relay_list_and_trusted_peers() {
+        let mut peers = Peers::default();
+        peers.approve("B", "pc-b");
+        peers.approve("GONE", "old");
+        let relay = vec![
+            DeviceInfo { public: "ME".into(), name: "me".into(), online: true, last_seen: 0, offers: vec![] },
+            DeviceInfo { public: "B".into(), name: "pc-b".into(), online: true, last_seen: 0, offers: vec!["ssh".into()] },
+            DeviceInfo { public: "C".into(), name: "new".into(), online: true, last_seen: 0, offers: vec![] },
+        ];
+        let rows = device_rows("ME", &relay, &peers);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().find(|r| r.public == "B").unwrap().trusted);
+        assert!(!rows.iter().find(|r| r.public == "C").unwrap().trusted);
+        let gone = rows.iter().find(|r| r.public == "GONE").unwrap();
+        assert!(gone.trusted && !gone.online);
+        assert_eq!(rows[0].code.len(), 6);
+    }
+
+    #[test]
+    fn exp_is_read_from_token_payload() {
+        let payload = util::b64(br#"{"exp":1234}"#);
+        assert_eq!(jwt_exp(&format!("h.{payload}.s")), 1234);
+        assert_eq!(jwt_exp("garbage"), 0);
+    }
+}

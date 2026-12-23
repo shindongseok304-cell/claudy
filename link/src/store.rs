@@ -1,0 +1,345 @@
+//! 이 기기의 보관 폴더(~/.claudy/link). 설정, 승인한 기기 목록, 상태 파일을 둔다.
+//! 비밀값(기기 개인 키, 갱신 토큰, 클라이언트 보안 값)은 secret 모듈로 따로 둔다.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::secret::Backend;
+use crate::util;
+
+pub const GOOGLE_AUTH: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
+pub const GOOGLE_JWKS: &str = "https://www.googleapis.com/oauth2/v3/certs";
+pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
+
+/// 받는 쪽이 내줄 수 있는 서비스 이름. 이 밖의 이름은 거절한다
+pub const SERVICES: [&str; 3] = ["ssh", "rdp", "desk"];
+const PORT_BASE: u16 = 47100;
+
+pub const SECRET_DEVICE_KEY: &str = "device_key";
+pub const SECRET_REFRESH: &str = "refresh_token";
+pub const SECRET_CLIENT: &str = "client_secret";
+
+fn default_services() -> BTreeMap<String, u16> {
+    BTreeMap::from([("ssh".to_string(), 22u16)])
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    /// 중개 서버 주소(wss://…/ 또는 시험용 ws://127.0.0.1:포트)
+    #[serde(default)]
+    pub relay_url: String,
+    /// 구글 OAuth 클라이언트 ID(데스크톱 앱)
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub auth_url: String,
+    #[serde(default)]
+    pub token_url: String,
+    /// 다른 기기가 이 PC 로 들어오는 것을 받는다. 기본 꺼짐
+    #[serde(default)]
+    pub accept_incoming: bool,
+    /// 받을 때 내줄 서비스와 이 PC 의 포트(127.0.0.1 만)
+    #[serde(default = "default_services")]
+    pub services: BTreeMap<String, u16>,
+    #[serde(default)]
+    pub device_name: String,
+    /// 시험용. 로그인할 계정 힌트(모의 로그인 서버에서 계정을 가른다)
+    #[serde(default)]
+    pub login_hint: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            relay_url: String::new(),
+            client_id: String::new(),
+            auth_url: String::new(),
+            token_url: String::new(),
+            accept_incoming: false,
+            services: default_services(),
+            device_name: String::new(),
+            login_hint: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn relay(&self) -> String {
+        if !self.relay_url.trim().is_empty() {
+            return self.relay_url.trim().trim_end_matches('/').to_string();
+        }
+        option_env!("CLAUDY_RELAY_URL").unwrap_or("").trim_end_matches('/').to_string()
+    }
+
+    pub fn client(&self) -> String {
+        if !self.client_id.trim().is_empty() {
+            return self.client_id.trim().to_string();
+        }
+        option_env!("CLAUDY_GOOGLE_CLIENT_ID").unwrap_or("").to_string()
+    }
+
+    pub fn auth(&self) -> String {
+        if self.auth_url.trim().is_empty() { GOOGLE_AUTH.into() } else { self.auth_url.trim().into() }
+    }
+
+    pub fn token(&self) -> String {
+        if self.token_url.trim().is_empty() { GOOGLE_TOKEN.into() } else { self.token_url.trim().into() }
+    }
+
+    pub fn name(&self) -> String {
+        let n = self.device_name.trim();
+        if !n.is_empty() {
+            return n.chars().take(40).collect();
+        }
+        std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "PC".into())
+    }
+
+    /// 내줄 서비스 중 이름이 올바른 것만
+    pub fn offers(&self) -> Vec<String> {
+        if !self.accept_incoming {
+            return Vec::new();
+        }
+        self.services.keys().filter(|k| SERVICES.contains(&k.as_str())).cloned().collect()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Peer {
+    /// 기기 공개 키(base64url). 이 값으로만 기기를 가린다
+    pub public: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub approved_at: u64,
+    /// 이 기기로 나가는 통로의 이 PC 쪽 포트(서비스 이름 → 127.0.0.1 포트)
+    #[serde(default)]
+    pub ports: BTreeMap<String, u16>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Peers {
+    #[serde(default)]
+    pub peers: Vec<Peer>,
+}
+
+impl Peers {
+    pub fn get(&self, public: &str) -> Option<&Peer> {
+        self.peers.iter().find(|p| p.public == public)
+    }
+
+    pub fn trusted(&self, public: &str) -> bool {
+        self.get(public).is_some()
+    }
+
+    fn used_ports(&self) -> Vec<u16> {
+        self.peers.iter().flat_map(|p| p.ports.values().copied()).collect()
+    }
+
+    /// 승인한다. 서비스마다 이 PC 쪽 포트를 정해 둔다(다시 켜도 같은 포트)
+    pub fn approve(&mut self, public: &str, name: &str) -> &Peer {
+        if let Some(i) = self.peers.iter().position(|p| p.public == public) {
+            if !name.is_empty() {
+                self.peers[i].name = name.to_string();
+            }
+            return &self.peers[i];
+        }
+        let mut used = self.used_ports();
+        let mut ports = BTreeMap::new();
+        for s in SERVICES {
+            let mut p = PORT_BASE;
+            while used.contains(&p) {
+                p += 1;
+            }
+            used.push(p);
+            ports.insert(s.to_string(), p);
+        }
+        self.peers.push(Peer { public: public.to_string(), name: name.to_string(), approved_at: util::now_secs(), ports });
+        self.peers.last().unwrap()
+    }
+
+    pub fn remove(&mut self, public: &str) -> bool {
+        let n = self.peers.len();
+        self.peers.retain(|p| p.public != public);
+        self.peers.len() != n
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    pub dir: PathBuf,
+    pub secrets: Backend,
+}
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p).map_err(|e| format!("폴더를 만들지 못했습니다: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("파일을 쓰지 못했습니다: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("파일을 바꾸지 못했습니다: {e}")
+    })
+}
+
+impl Store {
+    /// dir 이 없으면 ~/.claudy/link. file_secrets 면 비밀값도 그 폴더의 파일에 둔다
+    pub fn open(dir: Option<PathBuf>, file_secrets: bool) -> Store {
+        let default = home_dir().join(".claudy").join("link");
+        let custom = dir.is_some();
+        let dir = dir.unwrap_or(default);
+        let secrets = if file_secrets {
+            Backend::File { dir: dir.clone() }
+        } else if custom {
+            let d = util::sha256(&[dir.to_string_lossy().as_bytes()]);
+            Backend::Os { tag: d[..6].iter().map(|b| format!("{b:02x}")).collect() }
+        } else {
+            Backend::Os { tag: "default".into() }
+        };
+        Store { dir, secrets }
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.dir.join("settings.json")
+    }
+    pub fn peers_path(&self) -> PathBuf {
+        self.dir.join("peers.json")
+    }
+    pub fn status_path(&self) -> PathBuf {
+        self.dir.join("status.json")
+    }
+    pub fn log_path(&self) -> PathBuf {
+        self.dir.join("link.log")
+    }
+    pub fn cmd_dir(&self) -> PathBuf {
+        self.dir.join("cmd")
+    }
+
+    pub fn settings(&self) -> Settings {
+        read_json(&self.settings_path())
+    }
+    pub fn save_settings(&self, s: &Settings) -> Result<(), String> {
+        write_json(&self.settings_path(), s)
+    }
+    pub fn peers(&self) -> Peers {
+        read_json(&self.peers_path())
+    }
+    pub fn save_peers(&self, p: &Peers) -> Result<(), String> {
+        write_json(&self.peers_path(), p)
+    }
+
+    /// 기기 키(개인 키, 공개 키 base64url). 없으면 만든다
+    pub fn device_key(&self) -> Result<(Vec<u8>, String), String> {
+        // 보관 값은 개인 키 32바이트와 공개 키 32바이트를 이어 붙인 것
+        if let Some(k) = self.secrets.get(SECRET_DEVICE_KEY).filter(|k| k.len() == 64) {
+            return Ok((k[..32].to_vec(), util::b64(&k[32..])));
+        }
+        let (private, public) = crate::noise::generate()?;
+        if private.len() != 32 || public.len() != 32 {
+            return Err("기기 키 길이가 올바르지 않습니다".into());
+        }
+        let mut both = private.clone();
+        both.extend_from_slice(&public);
+        self.secrets.set(SECRET_DEVICE_KEY, &both)?;
+        Ok((private, util::b64(&public)))
+    }
+
+    /// 기기 키를 버리고 새로 만든다(등록 해제된 뒤 다시 등록할 때). 승인 목록도 비운다
+    pub fn reset_device(&self) -> Result<String, String> {
+        self.secrets.delete(SECRET_DEVICE_KEY);
+        self.save_peers(&Peers::default())?;
+        Ok(self.device_key()?.1)
+    }
+
+    pub fn refresh_token(&self) -> Option<String> {
+        self.secrets.get(SECRET_REFRESH).and_then(|b| String::from_utf8(b).ok()).filter(|s| !s.is_empty())
+    }
+
+    pub fn client_secret(&self) -> Option<String> {
+        self.secrets
+            .get(SECRET_CLIENT)
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|s| !s.is_empty())
+            .or_else(|| option_env!("CLAUDY_GOOGLE_CLIENT_SECRET").map(str::to_string))
+    }
+
+    /// 실행 기록 한 줄. 비밀값을 넣지 않는다. 1MB 를 넘으면 비운다
+    pub fn log(&self, msg: &str) {
+        let path = self.log_path();
+        if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::create_dir_all(&self.dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            use std::io::Write;
+            let _ = writeln!(f, "{} {msg}", util::now_secs());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp() -> Store {
+        Store::open(Some(std::env::temp_dir().join(format!("claudy-link-store-{}", util::rand_token()))), true)
+    }
+
+    #[test]
+    fn defaults_are_closed() {
+        let s = tmp().settings();
+        assert!(!s.accept_incoming);
+        assert!(s.offers().is_empty());
+        assert_eq!(s.services.get("ssh"), Some(&22));
+    }
+
+    #[test]
+    fn device_key_is_stable_and_resettable() {
+        let st = tmp();
+        let (k1, p1) = st.device_key().unwrap();
+        let (k2, p2) = st.device_key().unwrap();
+        assert_eq!((k1, &p1), (k2, &p2));
+        let p3 = st.reset_device().unwrap();
+        assert_ne!(p1, p3);
+        let _ = std::fs::remove_dir_all(&st.dir);
+    }
+
+    #[test]
+    fn approve_allocates_distinct_stable_ports() {
+        let mut p = Peers::default();
+        let a = p.approve("A", "pc-a").clone();
+        let b = p.approve("B", "pc-b").clone();
+        let all: Vec<u16> = a.ports.values().chain(b.ports.values()).copied().collect();
+        let mut uniq = all.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(all.len(), uniq.len());
+        assert_eq!(p.approve("A", "").ports, a.ports);
+        assert!(p.remove("A"));
+        assert!(!p.trusted("A"));
+        assert!(p.trusted("B"));
+    }
+
+    #[test]
+    fn offers_only_known_services_when_accepting() {
+        let mut s = Settings::default();
+        s.accept_incoming = true;
+        s.services.insert("evil".into(), 1);
+        assert_eq!(s.offers(), vec!["ssh".to_string()]);
+    }
+}

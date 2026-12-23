@@ -49,7 +49,7 @@ struct TrayMenu {
 }
 
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update" | "app.update_install")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update" | "app.update_install") || cmd.starts_with("link.")
 }
 
 fn reply_text(r: Result<Value, String>) -> String {
@@ -392,7 +392,7 @@ pub fn run() {
                     apply_behavior(&st, target, items.as_ref(), &window);
                     refresh_ui(&webview);
                 } else if id == *m.quit.id() {
-                    st.lock().unwrap_or_else(|p| p.into_inner()).tunnel.stop();
+                    st.lock().unwrap_or_else(|p| p.into_inner()).stop_background();
                     tray_icon.take();
                     *control_flow = ControlFlow::Exit;
                 }
