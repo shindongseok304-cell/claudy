@@ -30,6 +30,8 @@ Claudy 는 PuTTY 같은 SSH 접속 프로그램의 역할을 Claude 채팅에서
 | `claudy_update` | Claudy 갱신. 판 번호를 주면 GitHub 릴리스를 받아 Mac 은 이 서버를, Windows 는 원격 호스트를 갱신 |
 | `ego_run` | ego 브라우저 스크립트 실행 |
 | `browser_run` | Chrome·Edge·Aside 를 조작용 프로필로 띄우고 Playwright(CDP)로 조작. Windows 는 숨은 화면에 격리(기본). 로그인이 필요하면 mode=visible 로 다시 띄우고 끝나면 숨은 화면으로 되돌림 |
+| `mac_ui_read` | macOS 앱의 창·메뉴·목록 읽기. 읽기 전용, 앱을 앞으로 꺼내지 않음 |
+| `mac_ui` | macOS 앱을 앞으로 꺼내지 않고 조작(메뉴 누르기, 목록 행 고르기, 그 앱에만 키 입력). 앞에 있어야만 되는 동작은 lease 로 사용자가 손을 뗀 틈에만 잠깐 꺼냈다가 되돌림. 사용법 `packaging/axbg/README.md` |
 | `window_list` | Windows 가상 데스크톱과 창 목록, 격리 감시기 상태 |
 | `window_capture` | Windows 창 하나 찍기(숨은 가상 데스크톱의 창 포함) |
 | `window_input` | 격리한 Windows 창 조작. 단추 이름으로 누르기, 입력란 값 넣기, 클릭·글자·키·휠을 그 창에 메시지로 전달 |

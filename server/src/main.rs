@@ -28,6 +28,7 @@ claude_ask 는 호출마다 Claude Code 를 새로 띄워 수십 초와 별도 �
 웹 페이지 열기·클릭·읽기 같은 브라우저 작업은 claude_ask 에 맡기지 말고 ego_run(ego 브라우저) 또는 browser_run(Chrome·Edge·Aside)으로 직접 실행한다(수 초, 추가 토큰 없음). \
 로그인은 사용자 브라우저의 비밀번호 관리 확장 프로그램에 맡긴다. 아이디·비밀번호를 채팅에서 묻거나 받거나 스크립트에 넣지 않는다. \
 호스트 사이 파일 복사는 file_copy 를 쓴다(scp 를 직접 짜지 않는다). Windows 호스트의 Claudy 갱신은 claudy_update 를 쓴다. Windows 에서 Stop-Process·taskkill 이 Access is denied 로 실패하면 process_kill 로 다시 끄거나(dry_run=true 로 진단만) 원인을 가린다. \
+macOS 앱(Final Cut Pro 등)의 화면 조작은 mac_ui_read(읽기)와 mac_ui(조작)를 쓴다. 앱을 앞으로 꺼내지 않고 사용자의 키보드·마우스를 쓰지 않는다. run_command 의 osascript 로 activate·keystroke·key code·click at 을 쓰면 사용자의 포커스와 키보드를 빼앗으므로 쓰지 않는다. 앞에 있어야만 되는 동작은 mac_ui 의 lease 로 사용자가 손을 뗀 틈에만 잠깐 꺼냈다가 되돌린다. 파일을 앱으로 열 때는 open -g(뒤에서 열기)를 쓴다. \
 창이 있는 프로그램은 app_open 으로 띄운다(원격 호스트에서 run_command 로 띄운 창은 화면에 보이지 않는다). \
 Windows 에서 개발·시험용으로 띄우는 프로그램과 브라우저는 사용자의 화면·마우스·키보드를 빼앗지 않도록 기본으로 격리한다(app_open·browser_run 의 isolate). 기본 mode=hidden 은 별도 숨은 화면이라 사용자 화면을 가져갈 수 없고, GPU 앱이 그리지 못하면 mode=desktop(가상 데스크톱 「Claudy 시험」). \
 격리한 창은 window_list 로 찾고 window_capture 로 보며 window_input 으로 조작한다(단추·입력란 이름으로 누르기·값 넣기가 먼저, 좌표 클릭은 다음). 사용자 화면 전체를 찍는 screen_capture 는 사용자가 요청할 때만 쓴다. \
@@ -166,6 +167,20 @@ pub struct RunCommandParams {
     pub timeout_sec: Option<u64>,
     /// true 면 같은 호스트의 창·화면 조작 호출(window_input, app_open, ego_run 등)과 순서를 맞춰 한 번에 하나씩 실행한다. 비우면 명령이나 그 명령이 부르는 .ps1 에 창 조작 함수(user32 등)가 있을 때 자동으로 켠다
     pub queue: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MacUiParams {
+    /// 호스트 이름. macOS 인 이 PC(this-pc)만 된다
+    pub host: String,
+    /// 동작 목록. JSON 배열(또는 그 배열을 담은 문자열). 순서대로 실행하고 하나라도 실패하면 거기서 멈춘다.
+    /// 예 [{"op":"row","app":"com.apple.FinalCut","outline":"w:Final Cut Pro//role=AXOutline,desc=사이드바","name":"이벤트 이름","do":"select","wait":1},{"op":"menu_press","app":"com.apple.FinalCut","path":["파일","XML 내보내기…"]}]
+    pub ops: Value,
+    /// 앞에 있어야만 되는 동작에만 넣는다(mac_ui 전용). 사용자가 idle_sec 초 이상 손을 뗀 틈에만 대상 앱을 잠깐 앞으로 꺼냈다가 원래 앱으로 되돌린다.
+    /// 예 {"app":"com.apple.FinalCut","idle_sec":3,"max_wait":60}
+    pub lease: Option<Value>,
+    /// 제한 시간(초). 기본 60, 최대 600
+    pub timeout_sec: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -401,7 +416,7 @@ impl Claudy {
         Self { tool_router: Self::base_router() }
     }
 
-    #[tool(description = "등록된 호스트 목록(name, kind, 대상 주소, claude, workdir)과 설정 파일 경로, 경고를 보여준다.")]
+    #[tool(description = "등록된 호스트 목록(name, kind, 대상 주소, claude, workdir)과 설정 파일 경로, 경고를 보여준다.", annotations(read_only_hint = true, open_world_hint = false))]
     async fn hosts_list(&self) -> CallToolResult {
         let loaded = config::load();
         let hosts: Vec<Value> = loaded
@@ -508,7 +523,7 @@ impl Claudy {
         }
     }
 
-    #[tool(description = "호스트의 Claudy 상태를 본다: 서버 판(파일·실행 중), 설정 앱 판과 실행 여부, 역방향 터널 설정과 최근 기록(tunnel.log), 최근 갱신 기록(update.log). 연결·터널·갱신 문제를 원격에서 진단할 때 먼저 부른다.")]
+    #[tool(description = "호스트의 Claudy 상태를 본다: 서버 판(파일·실행 중), 설정 앱 판과 실행 여부, 역방향 터널 설정과 최근 기록(tunnel.log), 최근 갱신 기록(update.log). 연결·터널·갱신 문제를 원격에서 진단할 때 먼저 부른다.", annotations(read_only_hint = true, open_world_hint = false))]
     async fn host_status(&self, Parameters(p): Parameters<HostOnlyParams>) -> CallToolResult {
         let (ctx, _) = match Ctx::load() {
             Ok(v) => v,
@@ -755,7 +770,7 @@ impl Claudy {
         }
     }
 
-    #[tool(description = "Windows 호스트의 가상 데스크톱 목록과 창 목록을 본다. 기본은 격리 실행한 프로그램(과 그 자식 프로세스)의 창만, all=true 면 보이는 최상위 창 전체. hwnd 는 window_capture 에 쓴다. 격리 감시기 상태와 최근 기록도 함께 보인다.")]
+    #[tool(description = "Windows 호스트의 가상 데스크톱 목록과 창 목록을 본다. 기본은 격리 실행한 프로그램(과 그 자식 프로세스)의 창만, all=true 면 보이는 최상위 창 전체. hwnd 는 window_capture 에 쓴다. 격리 감시기 상태와 최근 기록도 함께 보인다.", annotations(read_only_hint = true, open_world_hint = false))]
     async fn window_list(&self, Parameters(p): Parameters<WindowListParams>) -> CallToolResult {
         let host = match desk_host(&p.host) {
             Ok(h) => h,
@@ -1200,7 +1215,7 @@ foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }}
         })))
     }
 
-    #[tool(description = "백그라운드 작업의 상태(끝났는지, 종료 코드)와 로그 끝부분을 보여준다. claude 작업이 끝났으면 결과 JSON 해석값을 함께 준다.")]
+    #[tool(description = "백그라운드 작업의 상태(끝났는지, 종료 코드)와 로그 끝부분을 보여준다. claude 작업이 끝났으면 결과 JSON 해석값을 함께 준다.", annotations(read_only_hint = true, open_world_hint = false))]
     async fn job_status(&self, Parameters(p): Parameters<JobStatusParams>) -> CallToolResult {
         let base = util::base_dir();
         let status = match jobs::read_status(&base, &p.job_id) {
@@ -1221,11 +1236,131 @@ foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }}
         ok_text(pretty(&out))
     }
 
-    #[tool(description = "최근 백그라운드 작업 20개를 시작 시각 역순으로 보여준다.")]
+    #[tool(
+        description = "macOS 앱의 창·메뉴·목록을 읽는다(읽기 전용, 앱을 앞으로 꺼내지 않고 커서도 움직이지 않는다). 쓸 수 있는 동작: front(맨 앞 앱과 커서), windows(창 목록), menu_list(메뉴 항목과 활성 여부), tree(요소 트리, role·match 로 거르기), get(요소 하나의 값·속성). Final Cut Pro 는 app 에 com.apple.FinalCut 을 쓴다. 조작은 mac_ui 를 쓴다.",
+        annotations(title = "Mac 앱 화면 읽기", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn mac_ui_read(&self, Parameters(p): Parameters<MacUiParams>) -> CallToolResult {
+        mac_ui_run(p, true).await
+    }
+
+    #[tool(
+        description = "macOS 앱을 앞으로 꺼내지 않고 조작한다. 사용자의 키보드·마우스·포커스를 쓰지 않고 접근성 API 와 프로세스 지정 입력으로 그 앱에만 전달한다(Final Cut Pro 는 app 에 com.apple.FinalCut). 동작: menu_press(메뉴 경로로 누르기, expect_title 로 이름 확인), row(목록에서 이름으로 행 고르기·누르기), act(요소 동작), set(요소 속성 값), key(그 앱에만 키), type(글자), click(그 앱에만 클릭)과 mac_ui_read 의 읽기 동작. 결과의 front_changed·cursor_moved 가 false 인지 확인한다. 메뉴가 비활성이면 누르지 않고 오류를 낸다. 앱이 앞에 있어야만 되는 동작(방향키, 타임코드 입력, 작업 영역 전환)은 lease 를 넣는다. 사용자가 손을 뗀 틈에만 잠깐 앞으로 꺼냈다가 원래 앱으로 되돌리고, 도중에 사용자 입력이 감지되면 멈추고 되돌린다. 같은 호스트의 다른 세션 호출과는 한 번에 하나씩 순서대로 실행한다. FCP 편집 내용(컷·자막·음악·색·마커)은 FCPXML 로 넣는 쪽이 먼저다.",
+        annotations(title = "Mac 앱 백그라운드 조작", read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn mac_ui(&self, Parameters(p): Parameters<MacUiParams>) -> CallToolResult {
+        mac_ui_run(p, false).await
+    }
+
+    #[tool(description = "최근 백그라운드 작업 20개를 시작 시각 역순으로 보여준다.", annotations(read_only_hint = true, open_world_hint = false))]
     async fn job_list(&self) -> CallToolResult {
         ok_text(pretty(&Value::Array(jobs::list(&util::base_dir(), 20))))
     }
 
+}
+
+/// mac_ui_read 가 받아들이는 동작
+const MAC_UI_READ_OPS: &[&str] = &["front", "trusted", "windows", "menu_list", "tree", "get", "sleep"];
+/// mac_ui 가 받아들이는 동작. 앱을 앞으로 꺼내는 일은 lease 로만 한다(ax_frontmost 는 받지 않는다)
+const MAC_UI_OPS: &[&str] = &["front", "trusted", "windows", "menu_list", "tree", "get", "sleep", "menu_press", "row", "act", "set", "key", "type", "click"];
+
+/// 조작 도구 axbg 의 위치. 확장 폴더(server/axbg) → 사용자 폴더(~/.claudy/axbg/axbg) 순
+fn axbg_path() -> Option<std::path::PathBuf> {
+    let mut cands = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            cands.push(d.join("axbg"));
+        }
+    }
+    cands.push(util::base_dir().join("axbg").join("axbg"));
+    cands.into_iter().find(|p| p.is_file())
+}
+
+/// ops 를 배열로 풀고 허용 동작만 있는지 본다
+fn mac_ui_ops(ops: &Value, read_only: bool) -> Result<Vec<Value>, String> {
+    let arr = match ops {
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(Value::Array(a)) => a,
+            Ok(o @ Value::Object(_)) => vec![o],
+            _ => return Err("ops 를 JSON 으로 읽지 못했다".into()),
+        },
+        Value::Array(a) => a.clone(),
+        o @ Value::Object(_) => vec![o.clone()],
+        _ => return Err("ops 는 동작 배열이어야 한다".into()),
+    };
+    if arr.is_empty() {
+        return Err("ops 가 비어 있다".into());
+    }
+    let allow = if read_only { MAC_UI_READ_OPS } else { MAC_UI_OPS };
+    for (i, o) in arr.iter().enumerate() {
+        let name = o.get("op").and_then(|v| v.as_str()).unwrap_or("");
+        if !allow.contains(&name) {
+            return Err(if read_only && MAC_UI_OPS.contains(&name) {
+                format!("{}번째 동작 {name} 은 읽기 전용 도구에서 쓸 수 없다. mac_ui 를 쓴다", i + 1)
+            } else {
+                format!("{}번째 동작 「{name}」 은 쓸 수 없다. 쓸 수 있는 동작: {}", i + 1, allow.join(", "))
+            });
+        }
+    }
+    Ok(arr)
+}
+
+async fn mac_ui_run(p: MacUiParams, read_only: bool) -> CallToolResult {
+    let tool = if read_only { "mac_ui_read" } else { "mac_ui" };
+    let (ctx, _) = match Ctx::load() {
+        Ok(v) => v,
+        Err(e) => return err_text(e),
+    };
+    let host = match ctx.host(&p.host) {
+        Ok(h) => h,
+        Err(e) => return err_text(e),
+    };
+    if host.kind == "ssh" || !cfg!(target_os = "macos") {
+        return err_text("mac_ui 는 macOS 인 이 PC(this-pc)에서만 된다. Windows 창은 window_input 을 쓴다".into());
+    }
+    let ops = match mac_ui_ops(&p.ops, read_only) {
+        Ok(v) => v,
+        Err(e) => return err_text(e),
+    };
+    if read_only && p.lease.is_some() {
+        return err_text("lease(앞으로 꺼내기)는 읽기 전용 도구에서 쓸 수 없다. mac_ui 를 쓴다".into());
+    }
+    let Some(bin) = axbg_path() else {
+        return err_text("조작 도구 axbg 가 없다. ~/.claudy/axbg/axbg 에 둔다(소스 packaging/axbg/axbg.swift, swiftc -O axbg.swift -o axbg)".into());
+    };
+    let input = match &p.lease {
+        Some(l) => json!({ "lease": l, "ops": ops }),
+        None => Value::Array(ops),
+    };
+    let label: String = input.to_string().chars().take(300).collect();
+    let plan = exec::Spawnable {
+        program: bin.to_string_lossy().into_owned(),
+        args: vec!["-".into()],
+        stdin: Some(input.to_string()),
+        cwd: Some(exec::home_string()),
+        cmd_fallback: false,
+        start_marker: false,
+    };
+    let limit = timeout(p.timeout_sec, 60, 600);
+    // 읽기는 순서를 기다리지 않는다. 조작은 같은 호스트의 다른 세션과 한 번에 하나씩 한다
+    let _q = if read_only { None } else { Some(queue::acquire(&p.host, tool).await) };
+    match exec::run(&plan, limit).await {
+        Ok(cap) => {
+            log_audit(tool, &p.host, &label, cap.exit_code, cap.duration_ms, false);
+            if cap.timed_out {
+                err_text(format!("제한 시간({}초)을 넘어 중단했다", limit.as_secs()))
+            } else if cap.exit_code == Some(0) {
+                ok_text(cap.stdout.trim().to_string())
+            } else {
+                let body = if cap.stdout.trim().is_empty() { cap.stderr.trim().to_string() } else { cap.stdout.trim().to_string() };
+                err_text(body)
+            }
+        }
+        Err(e) => {
+            log_audit(tool, &p.host, &label, None, 0, false);
+            err_text(e)
+        }
+    }
 }
 
 const STATUS_PS: &str = r#"$d=Join-Path $env:USERPROFILE 'Claudy'
@@ -2084,5 +2219,34 @@ mod inline_tests {
         assert!(s.contains("hello"));
         let s2 = format_inline_job("h", None, 1, "");
         assert!(s2.contains("exit_code: 없음"));
+    }
+}
+
+#[cfg(test)]
+mod mac_ui_tests {
+    use super::*;
+
+    #[test]
+    fn read_tool_rejects_write_ops() {
+        let ops = json!([{"op": "menu_list", "app": "a"}, {"op": "menu_press", "app": "a"}]);
+        let e = mac_ui_ops(&ops, true).unwrap_err();
+        assert!(e.contains("2번째") && e.contains("mac_ui"));
+        assert_eq!(mac_ui_ops(&ops, false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn activation_only_through_lease() {
+        let ops = json!([{"op": "ax_frontmost", "app": "a"}]);
+        assert!(mac_ui_ops(&ops, false).is_err());
+        assert!(mac_ui_ops(&ops, true).is_err());
+    }
+
+    #[test]
+    fn ops_accepts_string_object_and_array() {
+        assert_eq!(mac_ui_ops(&json!("[{\"op\":\"front\"}]"), true).unwrap().len(), 1);
+        assert_eq!(mac_ui_ops(&json!({"op": "front"}), true).unwrap().len(), 1);
+        assert!(mac_ui_ops(&json!([]), true).is_err());
+        assert!(mac_ui_ops(&json!(3), true).is_err());
+        assert!(mac_ui_ops(&json!("x"), true).is_err());
     }
 }

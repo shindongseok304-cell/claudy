@@ -14,6 +14,7 @@ mcpb() { # <플랫폼 폴더> <manifest> <실행 파일> <결과 mcpb>
   cp server/mcpb/$2 $d/manifest.json
   cp $BIN/$1/$3 $d/server/$3
   chmod +x $d/server/$3
+  if [[ $1 == mac && -f $BIN/mac/axbg ]]; then cp $BIN/mac/axbg $d/server/axbg; chmod +x $d/server/axbg; fi
   npx -y @anthropic-ai/mcpb pack $d "$4" >/dev/null
 }
 
