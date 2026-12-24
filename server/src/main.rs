@@ -1791,6 +1791,7 @@ if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/ser
 E={ext}
 cp mc/server/claudy "$E/server/claudy.new"; mv -f "$E/server/claudy.new" "$E/server/claudy"
 cp mc/manifest.json "$E/manifest.json.new"; mv -f "$E/manifest.json.new" "$E/manifest.json"
+if [ -f mc/server/axbg ]; then chmod +x mc/server/axbg; if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/axbg com.claudy.axbg >/dev/null 2>&1; else codesign --force --sign - --identifier com.claudy.axbg mc/server/axbg; fi; cp mc/server/axbg "$E/server/axbg.new"; mv -f "$E/server/axbg.new" "$E/server/axbg"; fi
 "$E/server/claudy" --version
 {mgr}rm -rf "$T""#,
         repo = RELEASE_REPO,

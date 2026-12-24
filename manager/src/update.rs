@@ -42,6 +42,12 @@ if [ -n "$E" ]; then
   cp mc/server/claudy "$E/server/claudy.new" && mv -f "$E/server/claudy.new" "$E/server/claudy"
   cp mc/manifest.json "$E/manifest.json.new" && mv -f "$E/manifest.json.new" "$E/manifest.json"
   chmod +x "$E/server/claudy"
+  # mac_ui 가 부르는 axbg 는 서버와 같은 폴더에 둔다(0.1.55 부터 묶음에 들어 있다)
+  if [ -f mc/server/axbg ]; then
+    chmod +x mc/server/axbg
+    if [ -x "$SIGN" ]; then "$SIGN" mc/server/axbg com.claudy.axbg >/dev/null 2>&1; else codesign --force --sign - --identifier com.claudy.axbg mc/server/axbg; fi
+    cp mc/server/axbg "$E/server/axbg.new" && mv -f "$E/server/axbg.new" "$E/server/axbg"
+  fi
   V=$("$E/server/claudy" --version 2>/dev/null) || {{ echo "RESULT fail 교체한 서버가 실행되지 않음"; exit 4; }}
   echo "서버 교체 $V (Claude 앱을 다시 켜면 적용)"
 else
