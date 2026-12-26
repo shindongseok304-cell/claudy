@@ -20,9 +20,16 @@ cp server/target/x86_64-unknown-linux-gnu/release/claudy $OUT/linux-x86_64/
 cp server/target/aarch64-unknown-linux-gnu/release/claudy $OUT/linux-arm64/
 cp server/target/x86_64-pc-windows-gnu/release/claudy.exe $OUT/windows/
 
+# 로그인과 기기 연결(claudy-link). 설정 앱이 있는 대상만 만든다. Windows 판은 설정 앱 안에 담는다
+(cd link
+ cargo build --release
+ cargo build --release --target x86_64-pc-windows-gnu)
+cp link/target/release/claudy-link $OUT/linux-x86_64/
+export CLAUDY_LINK_EXE=$ROOT/link/target/x86_64-pc-windows-gnu/release/claudy-link.exe
+
 # 설정 앱. Linux 판은 이 컴퓨터의 WebKitGTK 로 링크한다(x86_64 만)
 (cd manager
- cargo build --release
+ env -u CLAUDY_LINK_EXE cargo build --release
  cargo build --release --target x86_64-pc-windows-gnu)
 cp manager/target/release/ClaudyManager $OUT/linux-x86_64/
 cp manager/target/x86_64-pc-windows-gnu/release/ClaudyManager.exe $OUT/windows/

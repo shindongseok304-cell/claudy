@@ -13,6 +13,7 @@ echo "서버 설치: $dest/claudy ($("$dest/claudy" --version))"
 # 설정 앱(있을 때만)
 if [ -f "$here/ClaudyManager" ]; then
   install -m 755 "$here/ClaudyManager" "$dest/ClaudyManager"
+  [ -f "$here/claudy-link" ] && install -m 755 "$here/claudy-link" "$dest/claudy-link"
   [ -f "$here/claudy.png" ] && install -m 644 "$here/claudy.png" "$dest/claudy.png"
   cp "$here/MANAGER_VERSION" "$dest/MANAGER_VERSION" 2>/dev/null || true
   cat > "$HOME/.local/share/applications/claudy.desktop" <<DESK
@@ -27,10 +28,10 @@ Categories=Utility;Development;
 DESK
   echo "설정 앱 설치: 프로그램 메뉴의 Claudy"
   missing=""
-  for lib in libwebkit2gtk-4.1.so.0 libayatana-appindicator3.so.1; do
+  for lib in libwebkit2gtk-4.1.so.0 libayatana-appindicator3.so.1 libssl.so.3; do
     ldconfig -p 2>/dev/null | grep -q "$lib" || missing="$missing $lib"
   done
-  [ -n "$missing" ] && echo "설정 앱에 필요한 라이브러리가 없습니다:$missing (Ubuntu·Debian: sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1)"
+  [ -n "$missing" ] && echo "설정 앱에 필요한 라이브러리가 없습니다:$missing (Ubuntu·Debian: sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libssl3)"
 fi
 
 # Claude Code 에 등록

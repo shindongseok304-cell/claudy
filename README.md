@@ -13,6 +13,7 @@ Claudy 는 PuTTY 같은 SSH 접속 프로그램의 역할을 Claude 채팅에서
 | 폴더 | 내용 |
 |---|---|
 | `server/` | MCP 서버(Rust, rmcp). 실행 파일 하나 |
+| `link/` | 로그인과 기기 연결(Rust). 구글·네이버 로그인, 중개 서버, 기기 사이 종단간 암호화 |
 | `manager/` | 설정 앱(Rust, tao·wry). Windows WebView2, macOS WKWebView, Linux WebKitGTK |
 
 ## 도구 (서버 0.1.37, 18종)

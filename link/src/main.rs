@@ -95,8 +95,20 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     match cmd {
         "agent" => {
             let (tx, rx) = tokio::sync::watch::channel(false);
+            // 설정 앱이 띄운 실행기는 표준 입력이 이어져 있다. 설정 앱이 꺼지거나 새 판으로 바뀌면 입력이 끊기고 함께 끝난다
+            let parent = rest.iter().any(|a| a == "--with-parent");
+            let (gone_tx, gone) = tokio::sync::oneshot::channel::<()>();
+            // 끝날 때 기다리지 않도록 보통 스레드로 둔다
+            std::thread::spawn(move || {
+                if !parent {
+                    std::mem::forget(gone_tx);
+                    return;
+                }
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                let _ = gone_tx.send(());
+            });
             tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = gone => {} }
                 let _ = tx.send(true);
                 // 보내는 쪽이 사라지면 받는 쪽이 멈춘 것으로 보지 않게 붙들어 둔다
                 std::future::pending::<()>().await;

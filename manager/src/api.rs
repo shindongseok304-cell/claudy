@@ -719,10 +719,23 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             Ok(json!({"name": name}))
         }
         "terminal.open" => {
-            let h = pick_host(&lock(st), args)?;
-            let dir = lock(st).dd.dir.clone();
-            crate::terminal::open(&dir, &h)?;
+            let (h, hosts, dir) = {
+                let s = lock(st);
+                (pick_host(&s, args)?, s.model.as_ref().map(|m| m.hosts.iter().map(|h| h.clone().with_jump(&m.hosts)).collect::<Vec<_>>()).unwrap_or_default(), s.dd.dir.clone())
+            };
+            // 호스트 설정을 고친 뒤 처음 여는 경우가 있어 프로필을 다시 만든다
+            crate::terminal::apply(&dir, &crate::terminal::load(&dir), &hosts)?;
+            crate::terminal::open(&dir, &h, args.get("claude").and_then(Value::as_bool) == Some(true))?;
             Ok(json!({"ok": true}))
+        }
+        c if c.starts_with("files.") => {
+            let (h, dir) = {
+                let s = lock(st);
+                let h = if matches!(c, "files.remote" | "files.mkdir" | "files.start") { Some(pick_host(&s, args)?) } else { None };
+                (h, s.dd.dir.clone())
+            };
+            let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
+            crate::files::dispatch(c, h, o, args)
         }
         "terminal.fetch" => {
             let dir = lock(st).dd.dir.clone();

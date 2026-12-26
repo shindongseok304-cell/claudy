@@ -5,6 +5,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+# 로그인에 쓰는 앱 정보와 중개 서버 주소. 저장소 설정에 없으면 비어 있고, 그때는 설정 앱의 「연결 설정」 에서 적는다
+env:
+  CLAUDY_RELAY_URL: ${{ vars.CLAUDY_RELAY_URL }}
+  CLAUDY_GOOGLE_CLIENT_ID: ${{ vars.CLAUDY_GOOGLE_CLIENT_ID }}
+  CLAUDY_GOOGLE_CLIENT_SECRET: ${{ secrets.CLAUDY_GOOGLE_CLIENT_SECRET }}
+  CLAUDY_NAVER_CLIENT_ID: ${{ vars.CLAUDY_NAVER_CLIENT_ID }}
+  CLAUDY_NAVER_CLIENT_SECRET: ${{ secrets.CLAUDY_NAVER_CLIENT_SECRET }}
 jobs:
   cross:
     name: Linux·Windows 빌드
@@ -19,10 +26,11 @@ jobs:
           workspaces: |
             server
             manager
+            link
       - name: 도구 설치
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev libxdo-dev mingw-w64
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev libxdo-dev libssl-dev mingw-w64
           pip install ziglang
           cargo install cargo-zigbuild --locked
       - run: scripts/build_cross.sh
@@ -41,6 +49,7 @@ jobs:
           workspaces: |
             server
             manager
+            link
       - run: zsh scripts/build_mac.sh
       - name: 묶기(앱 서명 유지를 위해 tar 로 옮김)
         run: tar -C dist/bin -cf bin-mac.tar mac
@@ -64,7 +73,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: bin-mac
-      - run: tar -C dist/bin -xf bin-mac.tar && chmod +x dist/bin/*/claudy dist/bin/linux-x86_64/ClaudyManager
+      - run: tar -C dist/bin -xf bin-mac.tar && chmod +x dist/bin/*/claudy dist/bin/linux-x86_64/ClaudyManager dist/bin/linux-x86_64/claudy-link
       - run: scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
