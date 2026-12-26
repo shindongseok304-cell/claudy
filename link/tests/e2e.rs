@@ -24,7 +24,7 @@ async fn net(opts: MockOpts, relay_audience: &str) -> Net {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay = l.local_addr().unwrap();
     let v = Verifier::new(&idp.jwks_url(), &[idp.issuer()], relay_audience);
-    tokio::spawn(relay::serve(l, RelayOpts::new(v)));
+    tokio::spawn(relay::serve(l, RelayOpts::new(vec![v])));
     Net { idp, relay }
 }
 
@@ -62,7 +62,7 @@ async fn login(store: &Store) {
     let t = oauth::login(&p, &s.login_hint, |u| {
         let u = u.to_string();
         std::thread::spawn(move || {
-            let _ = idp::http().get(&u).call();
+            let _ = idp::http(&u).get(&u).call();
         });
     })
     .await
@@ -318,6 +318,69 @@ async fn relay_rejects_token_for_another_app() {
     let a = device(&net, "pc-a", "shin").await;
     let st = wait(&a.store, "연결 대기", |s| s.state == "연결 대기").await;
     assert!(st.detail.contains("확인하지 못했습니다"), "{}", st.detail);
+}
+
+/// 네이버 방식: 되돌아올 포트 고정, 전자우편 없는 토큰, 갱신 때마다 바뀌는 갱신 토큰.
+/// 같은 계정 번호라도 구글 계정과는 섞이지 않는다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn naver_and_google_accounts_are_separate() {
+    let bind = || TcpListener::bind("127.0.0.1:0");
+    let g = idp::mock_idp(bind().await.unwrap(), MockOpts::default()).await.unwrap();
+    let nv = MockOpts { audience: "naver-client".into(), id_ttl: 302, rotate: true, no_email: true, ..MockOpts::default() };
+    let n = idp::mock_idp(bind().await.unwrap(), nv).await.unwrap();
+    let l = bind().await.unwrap();
+    let relay = l.local_addr().unwrap();
+    let vs = vec![Verifier::new(&g.jwks_url(), &[g.issuer()], "mock-client"), Verifier::new(&n.jwks_url(), &[n.issuer()], "naver-client").named("naver")];
+    tokio::spawn(relay::serve(l, RelayOpts::new(vs)));
+    let gnet = Net { idp: g, relay };
+    let nnet = Net { idp: n, relay };
+    let mut nav = Vec::new();
+    for name in ["nv-a", "nv-b"] {
+        let store = new_store(&nnet, name, "shin");
+        let mut s = store.settings();
+        s.provider = "naver".into();
+        s.naver_client_id = "naver-client".into();
+        store.save_settings(&s).unwrap();
+        login(&store).await;
+        nav.push(start(store));
+    }
+    let c = device(&gnet, "google-c", "shin").await;
+    let (a, b) = (&nav[0], &nav[1]);
+    let eb = echo_server().await;
+    serve_on(b, eb, true);
+    let sa = wait(&a.store, "네이버 a 가 b 를 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == b.public && d.online)).await;
+    assert_eq!((sa.provider.as_str(), sa.email.as_str(), sa.devices.len()), ("naver", "", 1));
+    let sc = wait(&c.store, "구글 c 연결", connected).await;
+    assert!(sc.devices.is_empty(), "다른 서비스의 계정이 보임");
+    let p = approve(a, b, "nv-b").await;
+    approve(b, a, "nv-a").await;
+    assert_eq!(round_trip(p, b"naver").await, 5);
+    // 갱신 토큰이 바뀌어도 끊고 다시 붙기를 되풀이하지 않는다
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let log = std::fs::read_to_string(a.store.log_path()).unwrap();
+    assert_eq!(log.matches("중개 서버에 연결됨").count(), 1, "{log}");
+    assert!(connected(&status(&a.store)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refresh_without_id_token_asks_for_login() {
+    let net = net(MockOpts { refresh_without_id: true, ..MockOpts::default() }, "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    wait(&a.store, "다시 로그인 필요", |s| s.state == "다시 로그인 필요").await;
+}
+
+/// 설정 파일에 암호화되지 않은 바깥 주소를 적어도 접속을 시도하지 않는다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plain_relay_address_is_refused() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let store = new_store(&net, "pc-a", "shin");
+    login(&store).await;
+    let mut s = store.settings();
+    s.relay_url = "ws://relay.example.com".into();
+    store.save_settings(&s).unwrap();
+    let a = start(store);
+    let st = wait(&a.store, "설정 필요", |s| s.state == "설정 필요").await;
+    assert!(st.detail.contains("암호화되지 않은"), "{}", st.detail);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -44,6 +44,9 @@ pub struct Status {
     pub state: String,
     pub detail: String,
     pub email: String,
+    /// 로그인에 쓰는 서비스(google | naver)
+    #[serde(default)]
+    pub provider: String,
     pub relay: String,
     pub public: String,
     pub fingerprint: String,
@@ -100,7 +103,7 @@ fn jwt_exp(token: &str) -> u64 {
 }
 
 pub fn provider(store: &Store, s: &Settings) -> Provider {
-    Provider { auth_url: s.auth(), token_url: s.token(), client_id: s.client(), client_secret: store.client_secret() }
+    Provider { kind: s.provider(), auth_url: s.auth(), token_url: s.token(), client_id: s.client(), client_secret: store.client_secret(s.provider()) }
 }
 
 fn revoked_path(store: &Store) -> std::path::PathBuf {
@@ -119,6 +122,7 @@ fn base_status(store: &Store, public: &str, s: &Settings, state: &str, detail: &
     Status {
         state: state.into(),
         detail: detail.into(),
+        provider: s.provider().into(),
         relay: s.relay(),
         public: public.into(),
         fingerprint: util::fingerprint(public),
@@ -210,13 +214,21 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
             continue;
         }
         if s.relay().is_empty() || s.client().is_empty() {
-            write_status(&store, &base_status(&store, &public, &s, "설정 필요", "중개 서버 주소와 구글 클라이언트 ID 가 필요합니다"));
+            write_status(&store, &base_status(&store, &public, &s, "설정 필요", &format!("중개 서버 주소와 {} 클라이언트 ID 가 필요합니다", crate::store::provider_label(s.provider()))));
             if pause(&mut stop, 3).await {
                 break;
             }
             continue;
         }
-        let Some(rt) = store.refresh_token() else {
+        // 설정 파일을 손으로 고쳐 넣은 주소도 여기서 막는다. 로그인 토큰이 암호화되지 않은 길로 나가지 않게 한다
+        if let Err(m) = util::require_tls(&s.relay(), "중개 서버") {
+            write_status(&store, &base_status(&store, &public, &s, "설정 필요", &m));
+            if pause(&mut stop, 3).await {
+                break;
+            }
+            continue;
+        }
+        let Some(mut rt) = store.refresh_token() else {
             // 만료로 지운 경우에는 다시 로그인할 때까지 그 안내를 유지한다
             if !relogin {
                 write_status(&store, &base_status(&store, &public, &s, "로그인 안 됨", ""));
@@ -237,10 +249,14 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
                 // 로그인 서버가 갱신 토큰을 바꿔 주면 새 값으로 바꿔 둔다
                 if let Some(n) = t.refresh_token.filter(|n| *n != rt) {
                     let _ = store.secrets.set(crate::store::SECRET_REFRESH, n.as_bytes());
+                    rt = n;
                 }
                 t.id_token
             }
-            Err(RefreshError::Expired) => {
+            Err(e @ (RefreshError::Expired | RefreshError::NoIdToken)) => {
+                if e == RefreshError::NoIdToken {
+                    store.log("갱신 응답에 로그인 토큰이 없음");
+                }
                 store.secrets.delete(crate::store::SECRET_REFRESH);
                 store.log("갱신 토큰이 만료되었거나 취소됨. 다시 로그인 필요");
                 relogin = true;
@@ -340,7 +356,7 @@ async fn session(
     ctx: Arc<Ctx>,
     mut settings: Settings,
     provider: Provider,
-    refresh_token: String,
+    mut refresh_token: String,
     id_token: String,
     mut conn_rx: mpsc::UnboundedReceiver<ConnReq>,
     stop: &mut watch::Receiver<bool>,
@@ -473,10 +489,14 @@ async fn session(
                     match tokio::task::spawn_blocking(move || oauth::refresh(&p2, &rt2)).await {
                         Ok(Ok(t)) => {
                             exp = jwt_exp(&t.id_token);
+                            if let Some(n) = t.refresh_token.filter(|n| *n != refresh_token) {
+                                let _ = ctx.store.secrets.set(crate::store::SECRET_REFRESH, n.as_bytes());
+                                refresh_token = n;
+                            }
                             let m = ToRelay::Auth { token: t.id_token };
                             let _ = tx.send(Message::text(serde_json::to_string(&m).unwrap_or_default())).await;
                         }
-                        Ok(Err(RefreshError::Expired)) => break End::Changed,
+                        Ok(Err(RefreshError::Expired | RefreshError::NoIdToken)) => break End::Changed,
                         _ => {}
                     }
                 }

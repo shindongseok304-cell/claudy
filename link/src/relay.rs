@@ -18,14 +18,15 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::idp::Verifier;
+use crate::idp::{Identity, Verifier, verify_any};
 use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
 use crate::util;
 
 type WsS = WebSocketStream<TcpStream>;
 
 pub struct RelayOpts {
-    pub verifier: Verifier,
+    /// 받아 줄 로그인 서비스(구글, 네이버)
+    pub verifiers: Vec<Verifier>,
     /// 기기 목록과 등록 해제 목록을 남길 파일. None 이면 메모리에만 둔다
     pub state_file: Option<PathBuf>,
     pub max_devices: usize,
@@ -33,8 +34,8 @@ pub struct RelayOpts {
 }
 
 impl RelayOpts {
-    pub fn new(verifier: Verifier) -> RelayOpts {
-        RelayOpts { verifier, state_file: None, max_devices: 16, max_pending: 64 }
+    pub fn new(verifiers: Vec<Verifier>) -> RelayOpts {
+        RelayOpts { verifiers, state_file: None, max_devices: 16, max_pending: 64 }
     }
 }
 
@@ -124,8 +125,10 @@ impl Shared {
     }
 }
 
-fn account_key(sub: &str) -> String {
-    util::sha256(&[b"claudy-link account\n", sub.as_bytes()]).iter().map(|b| format!("{b:02x}")).collect()
+/// 계정 열쇠. 구글은 이전 판과 같은 값이고, 다른 서비스는 이름을 넣어 서로 겹치지 않게 한다
+fn account_key(id: &Identity) -> String {
+    let head = if id.provider == "google" { "claudy-link account\n".to_string() } else { format!("claudy-link account {}\n", id.provider) };
+    util::sha256(&[head.as_bytes(), id.sub.as_bytes()]).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn clean_name(s: &str) -> String {
@@ -175,7 +178,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
         return;
     }
     let sh2 = sh.clone();
-    let id = match tokio::task::spawn_blocking(move || sh2.opts.verifier.verify(&token)).await {
+    let id = match tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await {
         Ok(Ok(id)) => id,
         Ok(Err(e)) => {
             send(&mut tx, &FromRelay::Error { msg: e }).await;
@@ -183,7 +186,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
         }
         Err(_) => return,
     };
-    let key = account_key(&id.sub);
+    let key = account_key(&id);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FromRelay>();
     let registered = {
         let mut g = sh.lock();
@@ -248,9 +251,9 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
                     }
                     ToRelay::Auth { token } => {
                         let sh2 = sh.clone();
-                        let r = tokio::task::spawn_blocking(move || sh2.opts.verifier.verify(&token)).await;
+                        let r = tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await;
                         match r {
-                            Ok(Ok(n)) if account_key(&n.sub) == key => exp = n.exp,
+                            Ok(Ok(n)) if account_key(&n) == key => exp = n.exp,
                             _ => {
                                 send(&mut tx, &FromRelay::Error { msg: "로그인 갱신을 확인하지 못했습니다".into() }).await;
                                 break;
