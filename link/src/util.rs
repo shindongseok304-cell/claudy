@@ -99,6 +99,28 @@ pub fn query_get<'a>(q: &'a [(String, String)], k: &str) -> Option<&'a str> {
     q.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
 }
 
+/// 이 PC 안(127.0.0.1, localhost, [::1])으로 가는 주소인가. 앞부분만 같은 다른 서버 이름은 걸러 낸다
+pub fn is_loopback_url(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else { return false };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.contains('@') {
+        return false;
+    }
+    let host = if let Some(v6) = auth.strip_prefix('[') { v6.split(']').next().unwrap_or("") } else { auth.split(':').next().unwrap_or("") };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// 바깥으로 나가는 통신은 암호화(TLS)된 주소만 쓴다. 암호화되지 않은 주소는 이 PC 안에서만 받는다
+pub fn require_tls(url: &str, what: &str) -> Result<(), String> {
+    let u = url.trim().to_ascii_lowercase();
+    let secure = u.starts_with("https://") || u.starts_with("wss://");
+    let local = (u.starts_with("http://") || u.starts_with("ws://")) && is_loopback_url(&u);
+    if secure || local {
+        return Ok(());
+    }
+    Err(format!("{what} 주소가 암호화되지 않은 주소입니다. https:// 또는 wss:// 로 시작해야 합니다"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +148,15 @@ mod tests {
         let f = fingerprint("abc");
         assert_eq!(f.len(), 14);
         assert_eq!(f.matches('-').count(), 2);
+    }
+
+    #[test]
+    fn plain_addresses_are_only_for_this_pc() {
+        for ok in ["wss://relay.example.com", "https://a.b/c", "ws://127.0.0.1:8787", "http://localhost:1/x", "ws://[::1]:9/"] {
+            assert!(require_tls(ok, "x").is_ok(), "{ok}");
+        }
+        for bad in ["ws://relay.example.com", "http://a.b", "ws://127.0.0.1.evil.com", "ws://127.0.0.1@evil.com", "ws://localhost.evil.com:80", "ftp://127.0.0.1", ""] {
+            assert!(require_tls(bad, "x").is_err(), "{bad}");
+        }
     }
 }

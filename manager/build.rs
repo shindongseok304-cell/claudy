@@ -3,6 +3,13 @@ fn main() {
     println!("cargo:rerun-if-changed=res/app.manifest");
     println!("cargo:rerun-if-changed=res/app.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    // Windows 배포판에 담을 claudy-link.exe 의 절대 경로(없으면 담지 않는다)
+    println!("cargo:rerun-if-env-changed=CLAUDY_LINK_EXE");
+    println!("cargo::rustc-check-cfg=cfg(claudy_embed_link)");
+    if let Some(p) = std::env::var("CLAUDY_LINK_EXE").ok().filter(|p| !p.is_empty()) {
+        println!("cargo:rerun-if-changed={p}");
+        println!("cargo:rustc-cfg=claudy_embed_link");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // 실행 파일의 버전 정보를 Cargo.toml 의 version 과 맞춘다
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();

@@ -12,6 +12,7 @@ rm -rf $OUT && mkdir -p $OUT
 cp server/target/release/claudy $OUT/claudy
 # 앱을 앞으로 꺼내지 않고 조작하는 도구(mac_ui 가 부른다). 서버와 같은 폴더에 둔다
 swiftc -O packaging/axbg/axbg.swift -o $OUT/axbg
+(cd link && cargo build --release)
 (cd manager && zsh tools/build_mac.sh)
 cp -R manager/dist/Claudy.app $OUT/Claudy.app
 if [[ -n "${CLAUDY_SIGN:-}" ]]; then

@@ -7,6 +7,7 @@ pub mod deskrun;
 pub mod hwpguard;
 #[cfg(windows)]
 pub mod isolation;
+pub mod files;
 pub mod jobs;
 pub mod keyinstall;
 pub mod link;

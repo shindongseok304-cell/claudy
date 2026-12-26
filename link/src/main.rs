@@ -13,7 +13,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
 쓰는 법: claudy-link [--dir 폴더] [--file-secrets] <명령>
 
   agent                     실행기(로그인 유지, 통로 처리). 설정 앱이 띄운다
-  login                     구글 로그인(기본 브라우저)
+  login [google|naver]      구글 또는 네이버 로그인(기본 브라우저)
   logout                    로그아웃(이 PC 의 갱신 토큰 삭제)
   status [--json]           상태와 기기 목록
   approve <확인번호|지문>   기기 승인(두 PC 에서 확인 번호가 같은지 본 뒤)
@@ -21,10 +21,10 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
   service <이름> <포트|off> 받을 때 내줄 서비스(ssh, rdp, desk)
-  set <항목> <값>           relay, client-id, auth-url, token-url, name, login-hint
-  set-client-secret         구글 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
+  set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
+  set-client-secret [naver] 구글(또는 네이버) 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
   reset-device              기기 키를 새로 만든다(등록 해제된 뒤 다시 등록)
-  relay --listen 주소 --client-id ID [--jwks-url U --issuer I] [--state 파일]
+  relay --listen 주소 [--client-id 구글ID] [--naver-client-id 네이버ID] [--jwks-url U --issuer I] [--state 파일]
   mock-idp --listen 주소 [--client-id ID] [--id-ttl 초] [--refresh-ttl 초]
 ";
 
@@ -52,8 +52,8 @@ fn pick(devs: &[StatusDevice], key: &str) -> Result<StatusDevice, String> {
 
 fn print_status(st: &Status) {
     println!("상태: {}{}", st.state, if st.detail.is_empty() { String::new() } else { format!(" ({})", st.detail) });
-    if !st.email.is_empty() {
-        println!("계정: {}", st.email);
+    if !st.email.is_empty() || st.state == "연결됨" {
+        println!("계정: {} {}", store::provider_label(&st.provider), st.email);
     }
     println!("이 PC: {} [{}]", st.name, st.fingerprint);
     println!("원격 접속 받기: {}", if st.accept_incoming { "켬" } else { "끔" });
@@ -95,8 +95,20 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     match cmd {
         "agent" => {
             let (tx, rx) = tokio::sync::watch::channel(false);
+            // 설정 앱이 띄운 실행기는 표준 입력이 이어져 있다. 설정 앱이 꺼지거나 새 판으로 바뀌면 입력이 끊기고 함께 끝난다
+            let parent = rest.iter().any(|a| a == "--with-parent");
+            let (gone_tx, gone) = tokio::sync::oneshot::channel::<()>();
+            // 끝날 때 기다리지 않도록 보통 스레드로 둔다
+            std::thread::spawn(move || {
+                if !parent {
+                    std::mem::forget(gone_tx);
+                    return;
+                }
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                let _ = gone_tx.send(());
+            });
             tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = gone => {} }
                 let _ = tx.send(true);
                 // 보내는 쪽이 사라지면 받는 쪽이 멈춘 것으로 보지 않게 붙들어 둔다
                 std::future::pending::<()>().await;
@@ -104,13 +116,27 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             agent::run(store, rx).await
         }
         "login" => {
-            let s = store.settings();
+            let mut s = store.settings();
+            let want = arg(1);
+            if !want.is_empty() {
+                if !store::PROVIDERS.contains(&want.as_str()) {
+                    return Err(format!("로그인 서비스는 {} 중 하나입니다", store::PROVIDERS.join(", ")));
+                }
+                s.provider = want;
+            }
             let p = agent::provider(&store, &s);
-            println!("브라우저에서 구글 로그인을 마치세요.");
+            println!("브라우저에서 {} 로그인을 마치세요.", store::provider_label(p.kind));
             let t = oauth::login(&p, &s.login_hint, oauth::open_browser).await?;
-            let rt = t.refresh_token.ok_or("갱신 토큰을 받지 못했습니다. 구글 계정의 앱 접근 권한에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
+            let rt = t.refresh_token.ok_or("갱신 토큰을 받지 못했습니다. 계정의 연결된 앱 목록에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
+            // 로그인을 마친 뒤에만 서비스를 바꾼다. 취소하면 이전 로그인이 그대로 남는다
+            let mut now = store.settings();
+            if now.provider() != p.kind {
+                store.secrets.delete(store::SECRET_REFRESH);
+                now.provider = p.kind.into();
+                store.save_settings(&now)?;
+            }
             store.secrets.set(store::SECRET_REFRESH, rt.as_bytes())?;
-            store.log("로그인함");
+            store.log(&format!("{} 로그인함", store::provider_label(p.kind)));
             println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
             Ok(())
         }
@@ -204,12 +230,14 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let v = arg(2);
             match arg(1).as_str() {
                 "relay" => {
-                    if !(v.starts_with("wss://") || v.starts_with("ws://127.0.0.1") || v.starts_with("ws://localhost") || v.is_empty()) {
+                    let ws = v.starts_with("wss://") || v.starts_with("ws://");
+                    if !v.is_empty() && (!ws || util::require_tls(&v, "중개 서버").is_err()) {
                         return Err("중개 서버 주소는 wss:// 로 시작해야 합니다(이 PC 안 시험만 ws://127.0.0.1)".into());
                     }
                     s.relay_url = v
                 }
                 "client-id" => s.client_id = v,
+                "naver-client-id" => s.naver_client_id = v,
                 "auth-url" => s.auth_url = v,
                 "token-url" => s.token_url = v,
                 "name" => s.device_name = v,
@@ -219,14 +247,19 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             store.save_settings(&s)
         }
         "set-client-secret" => {
+            let name = match arg(1).as_str() {
+                "" | "google" => store::SECRET_CLIENT,
+                "naver" => store::SECRET_NAVER_CLIENT,
+                _ => return Err("google 또는 naver".into()),
+            };
             let mut line = String::new();
             std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
             let v = line.trim();
             if v.is_empty() {
-                store.secrets.delete(store::SECRET_CLIENT);
+                store.secrets.delete(name);
                 println!("클라이언트 보안 값을 지웠습니다.");
             } else {
-                store.secrets.set(store::SECRET_CLIENT, v.as_bytes())?;
+                store.secrets.set(name, v.as_bytes())?;
                 println!("클라이언트 보안 값을 {}에 보관했습니다.", store.secrets.label());
             }
             Ok(())
@@ -240,12 +273,25 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         }
         "relay" => {
             let listen = opt(&rest, "--listen").unwrap_or_else(|| "127.0.0.1:8787".into());
-            let client = opt(&rest, "--client-id").ok_or("--client-id 가 필요합니다")?;
-            let verifier = match opt(&rest, "--jwks-url") {
-                Some(j) => Verifier::new(&j, &[opt(&rest, "--issuer").ok_or("--jwks-url 을 쓰면 --issuer 도 필요합니다")?], &client),
-                None => Verifier::google(&client),
-            };
-            let mut opts = RelayOpts::new(verifier);
+            // 이 서버는 TLS 를 직접 풀지 않는다. 바깥에 바로 열면 로그인 토큰이 그대로 지나가므로 앞단(apache, nginx)만 붙게 한다
+            if !util::is_loopback_url(&format!("tcp://{listen}")) {
+                return Err("중개 서버는 127.0.0.1 에서만 듣습니다. 바깥 접속은 TLS 를 맡는 웹 서버(apache, nginx)가 받아 넘기게 하세요".into());
+            }
+            let id = |k: &str| opt(&rest, k).filter(|v| !v.trim().is_empty());
+            let mut verifiers = Vec::new();
+            if let Some(client) = id("--client-id") {
+                verifiers.push(match opt(&rest, "--jwks-url") {
+                    Some(j) => Verifier::new(&j, &[opt(&rest, "--issuer").ok_or("--jwks-url 을 쓰면 --issuer 도 필요합니다")?], &client),
+                    None => Verifier::google(&client),
+                });
+            }
+            if let Some(client) = id("--naver-client-id") {
+                verifiers.push(Verifier::naver(&client));
+            }
+            if verifiers.is_empty() {
+                return Err("--client-id(구글) 나 --naver-client-id(네이버) 가 필요합니다".into());
+            }
+            let mut opts = RelayOpts::new(verifiers);
             opts.state_file = opt(&rest, "--state").map(PathBuf::from);
             let l = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen} 를 열지 못했습니다: {e}"))?;
             eprintln!("relay: {listen} 에서 받는 중");

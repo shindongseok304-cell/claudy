@@ -26,7 +26,7 @@ exec >>"{log}" 2>&1
 echo "$(date '+%Y-%m-%d %H:%M:%S') 설치 시작 v{ver}"
 sleep 1
 T=$(mktemp -d /tmp/claudy-upd.XXXX); cd "$T" || exit 2
-curl -fsSL -o m.zip "{url}" || {{ echo "RESULT fail 받기 실패"; exit 2; }}
+curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o m.zip "{url}" || {{ echo "RESULT fail 받기 실패"; exit 2; }}
 ditto -x -k m.zip . || {{ echo "RESULT fail 압축 풀기 실패"; exit 2; }}
 MC=$(find . -maxdepth 3 -name 'claudy-*-mac.mcpb' | head -1)
 mkdir mc; ditto -x -k "$MC" mc || {{ echo "RESULT fail 확장 묶음 없음"; exit 2; }}
@@ -133,7 +133,7 @@ fn start_windows(ver: &str) -> Result<String, String> {
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let zip = tmp.join("w.zip");
     run(
-        std::process::Command::new("curl.exe").args(["-fsSL", "--max-time", "600", "-o"]).arg(&zip).arg(zip_url(ver, "Windows")),
+        std::process::Command::new("curl.exe").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-time", "600", "-o"]).arg(&zip).arg(zip_url(ver, "Windows")),
         "내려받지 못했습니다",
     )?;
     // Windows 10 1803 이상에 있는 tar(bsdtar)는 zip 을 푼다

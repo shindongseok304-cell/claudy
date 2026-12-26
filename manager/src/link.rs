@@ -1,4 +1,4 @@
-//! 기기 연결(구글 로그인, 같은 계정 기기끼리 주소 없이 통로). 실제 일은 곁에 있는 claudy-link 실행 파일이 한다.
+//! 기기 연결(구글·네이버 로그인, 같은 계정 기기끼리 주소 없이 통로). 실제 일은 곁에 있는 claudy-link 실행 파일이 한다.
 //! 설정 앱은 실행기를 띄워 두고, 상태 파일을 읽어 화면에 보이며, 화면의 지시를 명령줄로 전한다.
 //! 로그인하지 않으면 실행기를 띄우지 않는다. 그때 Claudy 는 지금까지처럼 SSH 접속 도구로만 동작한다.
 
@@ -13,7 +13,35 @@ use serde_json::{Value, json};
 pub fn exe() -> Option<PathBuf> {
     let name = if cfg!(windows) { "claudy-link.exe" } else { "claudy-link" };
     let p = std::env::current_exe().ok()?.parent()?.join(name);
-    p.exists().then_some(p)
+    if p.exists() { Some(p) } else { unpacked() }
+}
+
+/// Windows 판은 설정 앱 안에 claudy-link 를 담아 배포한다. 이전 판의 갱신기도 설정 앱 하나만 바꾸면 되기 때문이다.
+/// 내용으로 이름을 지어 <데이터 폴더>/bin 에 풀어 쓰므로, 실행 중인 이전 파일을 건드리지 않는다
+#[cfg(claudy_embed_link)]
+fn unpacked() -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    static P: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        const BIN: &[u8] = include_bytes!(env!("CLAUDY_LINK_EXE"));
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        BIN.hash(&mut h);
+        let dir = crate::paths::home_dir().join(".claudy").join("bin");
+        let p = dir.join(format!("claudy-link-{:016x}.exe", h.finish()));
+        if std::fs::read(&p).is_ok_and(|b| b == BIN) {
+            return Some(p);
+        }
+        std::fs::create_dir_all(&dir).ok()?;
+        let t = dir.join(format!("claudy-link-{}.tmp", std::process::id()));
+        std::fs::write(&t, BIN).ok()?;
+        std::fs::rename(&t, &p).ok()?;
+        Some(p)
+    })
+    .clone()
+}
+#[cfg(not(claudy_embed_link))]
+fn unpacked() -> Option<PathBuf> {
+    None
 }
 
 pub fn dir(data: &Path) -> PathBuf {
@@ -30,6 +58,7 @@ pub fn enabled(data: &Path) -> bool {
 }
 
 fn command(exe: &Path) -> Command {
+    #[allow(unused_mut)]
     let mut c = Command::new(exe);
     #[cfg(windows)]
     {
@@ -84,7 +113,7 @@ impl Agent {
         }
         let Some(exe) = exe() else { return };
         let mut c = command(&exe);
-        c.arg("agent").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.args(["agent", "--with-parent"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
         if let Ok(child) = c.spawn() {
             *g = Some(child);
         }
@@ -145,7 +174,11 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
             Ok(status(data))
         }
         "link.login" => {
-            cli(&["login"], None)?;
+            let provider = arg(args, "provider");
+            if !matches!(provider.as_str(), "google" | "naver") {
+                return Err("구글이나 네이버를 고르세요".into());
+            }
+            cli(&["login", &provider], None)?;
             let _ = std::fs::create_dir_all(dir(data));
             std::fs::write(enabled_file(data), b"").map_err(|e| e.to_string())?;
             agent.apply(data);
@@ -175,7 +208,7 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
         }
         "link.set" => {
             let key = arg(args, "key");
-            if !matches!(key.as_str(), "relay" | "client-id" | "name") {
+            if !matches!(key.as_str(), "relay" | "client-id" | "naver-client-id" | "name") {
                 return Err("바꿀 수 없는 항목입니다".into());
             }
             let value = arg(args, "value");
@@ -186,7 +219,11 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
             Ok(status(data))
         }
         "link.secret" => {
-            cli(&["set-client-secret"], Some(&arg(args, "value")))?;
+            let provider = arg(args, "provider");
+            if !matches!(provider.as_str(), "google" | "naver") {
+                return Err("구글이나 네이버를 고르세요".into());
+            }
+            cli(&["set-client-secret", &provider], Some(&arg(args, "value")))?;
             Ok(json!({"saved": true}))
         }
         "link.rdp" => {
