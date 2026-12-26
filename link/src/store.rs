@@ -311,7 +311,9 @@ impl Store {
 
     pub fn client_secret(&self, provider: &str) -> Option<String> {
         let (name, env) = if provider == "naver" {
-            (SECRET_NAVER_CLIENT, option_env!("CLAUDY_NAVER_CLIENT_SECRET"))
+            // 배포 파일에 넣은 값은 누구나 꺼내 볼 수 있다. 네이버는 PKCE 로 보안 값 없이 교환할 수 있어(token_endpoint_auth_methods 의 none) 넣지 않는다.
+            // 구글 데스크톱 앱의 값은 구글 문서가 비밀로 보지 않는다고 밝힌 것이라 빌드에 넣을 수 있다
+            (SECRET_NAVER_CLIENT, None)
         } else {
             (SECRET_CLIENT, option_env!("CLAUDY_GOOGLE_CLIENT_SECRET"))
         };

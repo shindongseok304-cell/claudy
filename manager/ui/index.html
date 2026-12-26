@@ -630,7 +630,7 @@ function linkPage(){
   h+=grp('연결 설정',card(
      row('중개 서버','기기끼리 서로를 찾는 곳. 통로의 내용은 보지 못합니다','<input class="in" id="lkrelay" style="width:260px;font-family:var(--mono);font-size:12px" value="'+esc(L.relay||'')+'" placeholder="wss://…" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','relay'))+
      [['google','구글'],['naver','네이버']].map(p=>row(p[1]+' 클라이언트 ID',p[0]==='naver'?'네이버 개발자센터의 Callback URL 에는 http://127.0.0.1:47099/callback 을 적습니다':'','<input class="in" id="lkcid-'+p[0]+'" style="width:220px;font-family:var(--mono);font-size:12px" placeholder="바꿀 때만 입력" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','cid','data-p="'+p[0]+'"'))+
-       row(p[1]+' 보안 값','이 PC 에만 저장하고 화면에 다시 보이지 않습니다','<input class="in" id="lksec-'+p[0]+'" type="password" style="width:220px" placeholder="바꿀 때만 입력" autocomplete="off"> '+lkBtn('sec','저장','secret','data-p="'+p[0]+'"'))).join('')+
+       row(p[1]+' 보안 값',(p[0]==='naver'?'비워 두어도 됩니다. ':'')+'이 PC 에만 저장하고 화면에 다시 보이지 않습니다','<input class="in" id="lksec-'+p[0]+'" type="password" style="width:220px" placeholder="바꿀 때만 입력" autocomplete="off"> '+lkBtn('sec','저장','secret','data-p="'+p[0]+'"'))).join('')+
      ((L.log||[]).length?'<div class="row startup"><div class="logbox">'+esc(L.log.slice().reverse().join('\n'))+'</div></div>':'')));
   return h;
 }
