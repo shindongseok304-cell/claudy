@@ -117,43 +117,7 @@ fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
 
 /// 알림 영역 아이콘. 둥근 사각 테두리 안에 「>_」 를 파란색으로 그린다.
 fn tray_image() -> Icon {
-    const N: usize = 44; // 22pt @2x
-    let mut px = vec![0u8; N * N * 4];
-    let cover = |x: f32, y: f32| -> f32 {
-        // 둥근 사각 테두리
-        let (cx, cy, hw, hh, r, w) = (22.0, 22.0, 17.0, 14.0, 6.0, 3.0);
-        let qx = (x - cx).abs() - (hw - r);
-        let qy = (y - cy).abs() - (hh - r);
-        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
-        let ring = (w / 2.0 - (outside + w / 2.0).abs()).clamp(-0.5, 0.5) + 0.5;
-        // 「>」 두 획
-        let seg = |ax: f32, ay: f32, bx: f32, by: f32, t: f32| -> f32 {
-            let (dx, dy) = (bx - ax, by - ay);
-            let h = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-            let d = ((x - ax - dx * h).powi(2) + (y - ay - dy * h).powi(2)).sqrt();
-            (t / 2.0 - d).clamp(-0.5, 0.5) + 0.5
-        };
-        let chev = seg(13.0, 15.0, 19.0, 21.0, 3.2).max(seg(19.0, 21.0, 13.0, 27.0, 3.2));
-        let under = seg(23.0, 27.5, 31.0, 27.5, 3.2);
-        ring.max(chev).max(under)
-    };
-    for y in 0..N {
-        for x in 0..N {
-            // 4x4 표본으로 경계를 부드럽게 한다
-            let mut a = 0.0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    a += cover(x as f32 + (sx as f32 + 0.5) / 4.0, y as f32 + (sy as f32 + 0.5) / 4.0);
-                }
-            }
-            let i = (y * N + x) * 4;
-            px[i] = 0x4A;
-            px[i + 1] = 0x7B;
-            px[i + 2] = 0xD0;
-            px[i + 3] = ((a / 16.0) * 255.0).round() as u8;
-        }
-    }
-    Icon::from_rgba(px, N as u32, N as u32).expect("알림 영역 아이콘")
+    Icon::from_rgba(include_bytes!("../res/tray_linux.rgba").to_vec(), 48, 48).expect("알림 영역 아이콘")
 }
 
 fn tray(stealth: bool) -> (TrayIcon, TrayMenu) {

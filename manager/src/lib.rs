@@ -42,6 +42,32 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod version_tests {
+    /// 메뉴와 모드의 이름은 shared/words.json 하나로 정한다. 어느 한 판만 바뀌면 여기서 걸린다
+    #[test]
+    fn every_edition_uses_the_same_words() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).ok();
+        let w: serde_json::Value = serde_json::from_str(&read("shared/words.json").unwrap()).unwrap();
+        let list = |k: &str| w[k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // 휴대기기판은 비공개 저장소에만 있다
+        let android = "mobile/android/app/src/main/java/com/genealogypost/claudy/MainActivity.kt";
+        for (file, from, to) in [("manager/ui/index.html", "const CATS=", "];"), ("mobile/ios/Claudy/App.swift", "enum Tab", "var id"), (android, "enum class Tab", "\n}")] {
+            let Some(text) = read(file) else { assert!(file.starts_with("mobile/")); continue };
+            let part = &text[text.find(from).unwrap()..];
+            let part = &part[..part.find(to).unwrap()];
+            let at: Vec<_> = list("menu").iter().map(|m| part.find(&format!("\"{m}\"")).or_else(|| part.find(&format!("'{m}'"))).unwrap_or_else(|| panic!("{file}: 메뉴 {m}"))).collect();
+            assert!(at.is_sorted(), "{file}: 메뉴 차례");
+            for m in list("modes") {
+                assert!(text.contains(&format!("\"{m}\"")) || text.contains(&format!("'{m}'")), "{file}: 모드 {m}");
+            }
+        }
+        if let (Some(k), Some(x)) = (read("mobile/android/app/build.gradle.kts"), read("mobile/ios/Claudy.xcodeproj/project.pbxproj")) {
+            assert!(k.contains(&format!("versionName = \"{}\"", super::VERSION)));
+            assert_eq!(x.matches(&format!("MARKETING_VERSION = {};", super::VERSION)).count(), 2);
+        }
+        assert_eq!(super::server_version(), super::VERSION);
+    }
+
     #[test]
     fn compares_versions() {
         assert!(super::newer("0.1.46", "0.1.45"));

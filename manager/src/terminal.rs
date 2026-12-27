@@ -255,9 +255,9 @@ pub fn value(dir: &Path) -> Value {
     v["online"] = json!(rows);
     v["applied"] = json!(target_name());
     v["apply"] = json!(if cfg!(windows) {
-        "Windows Terminal 에 호스트마다 「Claudy · 호스트」 프로필을 만듭니다"
+        "Windows Terminal 에 PC마다 「Claudy · 이름」 프로필을 만듭니다"
     } else if cfg!(target_os = "macos") {
-        "터미널 앱용 호스트별 프로필 파일을 만듭니다"
+        "터미널 앱용 PC별 프로필 파일을 만듭니다"
     } else {
         "이 운영체제에는 아직 적용하지 않습니다"
     });

@@ -21,7 +21,7 @@ use crate::util;
 pub fn http(url: &str) -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     let cfg = ureq::Agent::config_builder()
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
+        .tls_config(TlsConfig::builder().provider(if cfg!(feature = "native") { TlsProvider::NativeTls } else { TlsProvider::Rustls }).build())
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
         .https_only(!util::is_loopback_url(url))
@@ -63,6 +63,7 @@ fn ids(v: &str) -> Vec<String> {
 }
 
 impl Verifier {
+    /// audience 는 쉼표로 여러 개를 줄 수 있다
     pub fn new(jwks_url: &str, issuers: &[String], audience: &str) -> Verifier {
         Verifier { provider: "google".into(), jwks_url: jwks_url.into(), issuers: issuers.to_vec(), audience: ids(audience), cache: Mutex::new(None) }
     }
@@ -234,7 +235,7 @@ fn mock_handle(st: &Mutex<MockState>, req: &Req) -> (u16, &'static str, Vec<u8>,
             let (Some(redirect), Some(state), Some(challenge)) = (req.q("redirect_uri"), req.q("state"), req.q("code_challenge")) else {
                 return bad("invalid_request");
             };
-            if req.q("client_id") != Some(g.opts.audience.as_str()) || !redirect.starts_with("http://127.0.0.1:") {
+            if req.q("client_id") != Some(g.opts.audience.as_str()) || !(redirect.starts_with("http://127.0.0.1:") || redirect.starts_with("com.googleusercontent.apps.")) {
                 return bad("invalid_client");
             }
             let hint = req.q("login_hint").filter(|s| !s.is_empty()).unwrap_or("user");

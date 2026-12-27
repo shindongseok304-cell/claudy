@@ -88,6 +88,29 @@ jobs:
         with:
           name: claudy-link-arm64
           path: link/target/release/claudy-link
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: 설정 창 크기 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev libxdo-dev libssl-dev xvfb openbox xdotool wmctrl imagemagick fonts-noto-cjk dbus-x11
+          bash scripts/test_window.sh
+      - name: 설정 창 크기 (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: scripts\test_window.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-${{ runner.os }}
+          path: dist/window-test
   windows-helper:
     runs-on: windows-latest
     steps:

@@ -94,10 +94,10 @@ pub(crate) fn conn_args(h: &Host, o: &HostOpts, port: &str) -> Vec<String> {
 fn reason(err: &str) -> String {
     let l = err.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Connected to") && !l.starts_with("Connection closed") && !l.starts_with("Warning: Permanently")).last().unwrap_or("");
     if l.contains("Permission denied (") {
-        return "서버가 열쇠를 받지 않았습니다. 호스트의 「비밀번호로 키 등록」 을 먼저 하세요".into();
+        return "서버가 열쇠를 받지 않았습니다. PC의 「비밀번호로 키 등록」 을 먼저 하세요".into();
     }
     if l.contains("Host key verification failed") {
-        return "처음 접속하는 서버입니다. 「원격 실행(SSH)」 에서 호스트 키를 먼저 등록하세요".into();
+        return "처음 접속하는 서버입니다. 「PC」의 그 PC 화면에서 「SSH 키」를 열어 호스트 키를 먼저 등록하세요".into();
     }
     if l.is_empty() { "sftp 가 실패했습니다".into() } else { l.to_string() }
 }
@@ -105,7 +105,7 @@ fn reason(err: &str) -> String {
 fn sftp(h: &Host, o: &HostOpts, batch: &str, limit: Option<u64>, cancel: Option<&AtomicBool>) -> Result<String, String> {
     crate::proc::can_connect(h)?;
     if h.kind.trim() != "ssh" {
-        return Err("파일전송은 SSH 호스트에서 씁니다".into());
+        return Err("파일전송은 SSH로 접속하는 PC에서 씁니다".into());
     }
     let mut c = Command::new("sftp");
     c.args(sftp_args(h, o)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -422,7 +422,7 @@ fn listing(r: (String, Vec<Entry>)) -> Value {
 /// files.* 명령. 호스트가 필요 없는 것은 h 가 비어 있다
 pub fn dispatch(cmd: &str, h: Option<Host>, o: HostOpts, args: &Value) -> Result<Value, String> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let host = || h.clone().ok_or_else(|| "호스트를 고르세요".to_string());
+    let host = || h.clone().ok_or_else(|| "PC를 고르세요".to_string());
     match cmd {
         "files.local" => local_list(&s("path")).map(listing),
         "files.remote" => remote_list(&host()?, &o, &s("path")).map(listing),

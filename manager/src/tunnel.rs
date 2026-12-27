@@ -24,10 +24,10 @@ pub struct Spec {
 impl Spec {
     pub fn from_host(h: &Host, remote_port: u16, local_port: u16) -> Result<Spec, String> {
         if h.kind.trim() != "ssh" {
-            return Err(format!("`{}` 는 ssh 호스트가 아닙니다", h.name));
+            return Err(format!("`{}` 는 SSH로 접속하는 PC가 아닙니다", h.name));
         }
         if !h.jump.trim().is_empty() {
-            return Err(format!("`{}` 는 다른 호스트를 경유합니다. 바로 접속하는 서버를 고르세요", h.name));
+            return Err(format!("`{}` 는 다른 PC를 경유합니다. 바로 접속하는 서버를 고르세요", h.name));
         }
         let ok = |s: &str| !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c));
         if !ok(h.host.trim()) || !ok(h.user.trim()) {

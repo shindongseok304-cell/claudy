@@ -2,7 +2,7 @@
 //! 두 기기가 각자의 기기 키로 서로를 확인한다. 중개 서버는 암호문만 나른다.
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -120,9 +120,9 @@ impl Channel {
         let _ = self.ws.close(None).await;
     }
 
-    /// TCP 연결과 통로를 양방향으로 잇는다. 한쪽이 끝나면 둘 다 닫는다. (보낸 바이트, 받은 바이트)
-    pub async fn pump(mut self, tcp: TcpStream) -> (u64, u64) {
-        let (mut tr, mut tw) = tcp.into_split();
+    /// 연결(PC 는 TCP, 휴대기기는 앱 안의 SSH)과 통로를 양방향으로 잇는다. 한쪽이 끝나면 둘 다 닫는다. (보낸 바이트, 받은 바이트)
+    pub async fn pump<S: AsyncRead + AsyncWrite>(mut self, stream: S) -> (u64, u64) {
+        let (mut tr, mut tw) = tokio::io::split(stream);
         let mut buf = vec![0u8; CHUNK];
         let (mut up, mut down) = (0u64, 0u64);
         loop {

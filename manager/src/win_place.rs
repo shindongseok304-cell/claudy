@@ -2,6 +2,7 @@
 //! 모니터를 떼어 창이 화면 밖에 놓이게 되면 가운데로 되돌린다.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -51,8 +52,23 @@ fn center(window: &Window) {
     window.set_outer_position(PhysicalPosition::new(x.max(mp.x), y.max(mp.y)));
 }
 
-/// 창을 만든 뒤 한 번 부른다
+/// 창 바깥 크기와 안쪽 크기의 차이(제목 막대). 화면을 붙이기 전에 잰다
+static FRAME: OnceLock<(u32, u32)> = OnceLock::new();
+
+/// 안쪽 크기. macOS 에서는 화면(WebView)을 붙인 뒤 tao 의 inner_size 가 처음 크기에 머물러 바깥 크기로 셈한다
+fn inner(window: &Window) -> LogicalSize<f64> {
+    let mut s = window.inner_size();
+    if let (true, Some((w, h))) = (cfg!(target_os = "macos"), FRAME.get()) {
+        let o = window.outer_size();
+        (s.width, s.height) = (o.width.saturating_sub(*w), o.height.saturating_sub(*h));
+    }
+    s.to_logical(window.scale_factor())
+}
+
+/// 창을 만든 뒤, 화면을 붙이기 전에 한 번 부른다
 pub fn restore(window: &Window) {
+    let (i, o) = (window.inner_size(), window.outer_size());
+    let _ = FRAME.set((o.width.saturating_sub(i.width), o.height.saturating_sub(i.height)));
     let Some(s) = std::fs::read_to_string(file()).ok().and_then(|t| parse(&t)) else { return center(window) };
     window.set_inner_size(LogicalSize::new(s.w, s.h));
     let w = (s.w * window.scale_factor()) as i32;
@@ -86,7 +102,7 @@ pub fn save(window: &Window) {
         // 최대로 키운 동안에는 원래 크기를 남겨 둔다
         (true, Some(o)) => Saved { max, ..o },
         _ => {
-            let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+            let size = inner(window);
             let Ok(p) = window.outer_position() else { return };
             Saved { w: size.width, h: size.height, x: p.x, y: p.y, max }
         }

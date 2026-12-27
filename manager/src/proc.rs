@@ -141,7 +141,7 @@ pub fn startup_cmd(h: &Host) -> Cmd {
 /// 입력이 연결 시험을 돌릴 만한지 본다
 pub fn can_connect(h: &Host) -> Result<(), String> {
     if h.kind.trim() == "ssh" && (h.host.trim().is_empty() || h.user.trim().is_empty()) {
-        return Err("SSH 호스트 이름과 사용자를 먼저 적는다.".into());
+        return Err("PC 이름과 사용자를 먼저 적는다.".into());
     }
     Ok(())
 }
