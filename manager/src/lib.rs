@@ -23,6 +23,8 @@ pub mod sys;
 pub mod terminal;
 pub mod tunnel;
 pub mod update;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod win_place;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

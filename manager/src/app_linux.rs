@@ -22,14 +22,13 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix};
 use claudy_manager::api::{self, AppState, Shared};
 use claudy_manager::paths;
 use claudy_manager::update::{self, Note};
+use claudy_manager::win_place;
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
 const FONT_SEMIBOLD: &[u8] = include_bytes!("../ui/fonts/Pretendard-SemiBold.woff2");
 const THEMES_JS: &str = include_str!("../ui/themes.js");
 
-const CLIENT_W: f64 = 720.0;
-const CLIENT_H: f64 = 520.0;
 const HOME_URL: &str = "claudy://localhost/index.html";
 
 enum UserEvent {
@@ -184,18 +183,10 @@ fn tray(stealth: bool) -> (TrayIcon, TrayMenu) {
     (icon, items)
 }
 
-/// 창을 주 화면 가운데에 놓는다
-fn center(window: &Window) {
-    let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) else { return };
-    let (ms, ws, mp) = (m.size(), window.outer_size(), m.position());
-    let x = mp.x + (ms.width as i32 - ws.width as i32) / 2;
-    let y = mp.y + (ms.height as i32 - ws.height as i32) / 2;
-    window.set_outer_position(tao::dpi::PhysicalPosition::new(x.max(mp.x), y.max(mp.y)));
-}
-
 fn show(window: &Window) {
     update::set_visible(true);
     window.set_visible(true);
+    win_place::keep_on_screen(window);
     window.set_minimized(false);
     window.set_focus();
 }
@@ -275,12 +266,12 @@ pub fn run() {
 
     let window = WindowBuilder::new()
         .with_title("Claudy 설정")
-        .with_inner_size(LogicalSize::new(CLIENT_W, CLIENT_H))
-        .with_resizable(false)
-        .with_maximizable(false)
+        .with_inner_size(LogicalSize::new(win_place::W, win_place::H))
+        .with_min_inner_size(LogicalSize::new(win_place::MIN_W, win_place::MIN_H))
         .with_visible(false)
         .build(&event_loop)
         .expect("창");
+    win_place::restore(&window);
     let _ = window.set_skip_taskbar(stealth);
 
     let ipc_state = st.clone();
@@ -313,7 +304,6 @@ pub fn run() {
                 tray_icon = Some(icon);
                 items = Some(it);
                 if !background {
-                    center(&window);
                     show(&window);
                 }
             }
@@ -330,7 +320,6 @@ pub fn run() {
                 }
                 let _ = webview.evaluate_script(if popup { "window.__claudy.ask()" } else { "window.__claudy.found()" });
                 if popup && !window.is_visible() {
-                    center(&window);
                     show(&window);
                 }
             }
@@ -340,7 +329,6 @@ pub fn run() {
             Event::UserEvent(UserEvent::Menu(id)) => {
                 let Some(m) = items.as_ref() else { return };
                 if id == *m.open.id() {
-                    center(&window);
                     show(&window);
                 } else if id == *m.update.id() {
                     show(&window);
@@ -351,12 +339,15 @@ pub fn run() {
                     apply_behavior(&st, target, items.as_ref(), &window);
                     refresh_ui(&webview);
                 } else if id == *m.quit.id() {
+                    win_place::save(&window);
                     st.lock().unwrap_or_else(|p| p.into_inner()).stop_background();
                     tray_icon.take();
                     *control_flow = ControlFlow::Exit;
                 }
             }
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => win_place::save(&window),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                win_place::save(&window);
                 window.set_visible(false);
                 update::set_visible(false);
             }
