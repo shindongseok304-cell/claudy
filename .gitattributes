@@ -1,0 +1,4 @@
+# 설정 앱에 그대로 담기는 파일. Windows 에서 받아도 줄 끝을 바꾸지 않는다
+*.js text eol=lf
+*.html text eol=lf
+*.json text eol=lf

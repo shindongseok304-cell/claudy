@@ -31,13 +31,14 @@ public static class W {
 '@
 [void][W]::SetProcessDPIAware()
 function Start-App {
-  $p = Start-Process $exe -PassThru; $null = $p.Handle; $h = [IntPtr]::Zero
+  $p = Start-Process $exe -PassThru -RedirectStandardError "$out\err.txt" -RedirectStandardOutput "$out\out.txt"; $null = $p.Handle; $h = [IntPtr]::Zero
   for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $h = [W]::Find($p.Id) }
   Start-Sleep 5; $h = [W]::Find($p.Id)
-  if ($p.HasExited) { throw "app exited $($p.ExitCode)" }
+  if ($p.HasExited) { [Console]::WriteLine((Get-Content "$out\err.txt" -Raw)); throw "app exited $($p.ExitCode)" }
   if ($h -eq [IntPtr]::Zero) { [Console]::WriteLine([W]::List($p.Id)); throw 'no window' }
   $script:h = $h; $script:p = $p
 }
+$env:RUST_BACKTRACE = '1'
 Start-App
 "first  $([W]::Rect($h)) client $([W]::Client($h))"
 $style = [W]::GetWindowLong($h, -16)

@@ -68,7 +68,8 @@ fn from_row(r: &[String]) -> Option<Theme> {
 }
 
 pub fn builtins() -> Vec<Theme> {
-    parse_array(THEMES_JS, "window.CLAUDY_THEMES").iter().filter_map(|r| from_row(r)).collect()
+    // Windows 에서 받은 소스는 줄 끝이 CRLF 일 수 있다
+    parse_array(&THEMES_JS.replace("\r\n", "\n"), "window.CLAUDY_THEMES").iter().filter_map(|r| from_row(r)).collect()
 }
 
 fn hex_ok(s: &str) -> bool {
