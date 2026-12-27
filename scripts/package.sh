@@ -38,7 +38,7 @@ for arch in x86_64 arm64; do
   install -m 755 $BIN/linux-$arch/claudy $d/claudy
   if [[ -f $BIN/linux-$arch/ClaudyManager ]]; then
     install -m 755 $BIN/linux-$arch/ClaudyManager $d/ClaudyManager
-    install -m 755 $BIN/linux-$arch/claudy-link $d/claudy-link
+    for f in claudy-link grc-host grc-viewer-gui; do [[ ! -f $BIN/linux-$arch/$f ]] || install -m 755 $BIN/linux-$arch/$f $d/$f; done
     cp packaging/linux/claudy.png $d/
     echo "$MVER" > $d/MANAGER_VERSION
   fi

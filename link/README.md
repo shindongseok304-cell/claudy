@@ -43,7 +43,7 @@ claudy-link service <ssh|rdp|desk> <포트|off>
 claudy-link set relay|client-id|name|login-hint|auth-url|token-url <값>
 claudy-link set-client-secret            표준 입력으로 받음
 claudy-link reset-device                 새 기기 키 생성(등록 해제된 뒤)
-claudy-link relay --listen <주소:포트> --client-id <ID> [--state <파일>]
+claudy-link relay --listen <주소:포트> [--client-id <구글 ID>] [--naver-client-id <네이버 ID>] [--state <파일>] [--max-conns <수>]
 claudy-link mock-idp --listen 127.0.0.1:<포트>
 ```
 
@@ -57,6 +57,7 @@ claudy-link mock-idp --listen 127.0.0.1:<포트>
 ## 중개 서버 운영
 
 - TLS 는 앞단 프록시(nginx, caddy 등)에 맡기고 `relay` 는 127.0.0.1 에서 듣게 한다. 클라이언트는 `wss://` 만 받는다(`ws://` 는 127.0.0.1 시험용).
+- 동시에 받는 연결은 40개까지다(`--max-conns`). apache prefork 처럼 연결마다 프로세스를 쓰는 웹 서버에서 홈페이지 몫을 남기려는 값이다.
 - 저장하는 것은 계정 식별자의 해시, 기기 공개키, 기기 이름, 해제된 키 목록뿐이다.
 
 ## 시험

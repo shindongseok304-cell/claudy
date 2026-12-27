@@ -301,6 +301,7 @@ input,.logbox,.cmd,.rowerr,.note{user-select:text;-webkit-user-select:text}
 /* 브라우저 단독 시험용 내장 예시 데이터. window.ipc 가 없을 때만 쓰인다. */
 window.__demo=(function(){
   const D={
+    rem:{blocked:null,viewer:true,on:false,viewOnly:false,password:false,running:false,session:false,error:'',open:[]},
     term:{default:'Campbell',hosts:{'winpc':'Dracula'},custom:[],hostOpts:{},applied:'Windows Terminal',apply:'호스트마다 프로필을 만들어 둡니다'},
     hosts:[
       {name:'this-pc',kind:'local',shell:'powershell',claude:'C:\\Users\\user\\.local\\bin\\claude.exe',workdir:'C:\\Users\\user\\work',host:'',port:'',user:'',identity_file:'',accept_new_host_key:false,claude_permissions:''},
@@ -389,7 +390,9 @@ window.__demo=(function(){
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
     'terminal.get':()=>clone(D.term),
-    'terminal.open':()=>({ok:true}),'terminal.bg':()=>({name:'demo.png'}),'terminal.fetch':()=>clone(D.term),
+    'terminal.open':()=>({ok:true}),
+    'remote.status':()=>clone(D.rem),'remote.open':a=>{if(a.name==='pi')throw new Error('「pi」 에서 화면 내주기가 꺼져 있습니다. 그 PC 의 Claudy 「모드」 화면에서 켜세요');return clone(D.rem)},
+    'remote.set':a=>{const r=D.rem;if(a.password){if(a.password.length<10)throw new Error('비밀번호는 10자 이상이어야 합니다');r.password=true}if(a.on&&!r.password)throw new Error('먼저 10자 이상의 비밀번호를 정하세요');if('on' in a)r.on=r.running=a.on;if('viewOnly' in a)r.viewOnly=a.viewOnly;return clone(r)},'terminal.bg':()=>({name:'demo.png'}),'terminal.fetch':()=>clone(D.term),
     'terminal.set':a=>{['default','hosts','custom','font','size','hostOpts'].forEach(k=>{if(a[k]!==undefined)D.term[k]=clone(a[k])});return clone(D.term)},
     'isolation.close_all':()=>({closed:1}),
     'automation.status':()=>({windows:!/Mac/.test(navigator.platform||''),iso:{guard:true,procs:[{pid:4120,exe:'charmap.exe',mode:'숨은 화면'}]},isoLog:['2026-11-20 17:47:54 숨은 화면에 실행 pid 4120 C:\\WINDOWS\\system32\\charmap.exe'],hwpGuard:D.beh.hwpGuard!==false,hwpLog:['2026-11-17 13:03:05 접근 허용 창 자동 승인(모두 허용) C:\\work\\a.hwpx'],deskReady:true,deskRuns:12,tunnelLog:['2026-11-17 09:01:31 터널 시작: tun@example.com:22','2026-11-17 09:01:32 ssh 실행']}),
@@ -447,6 +450,7 @@ const P={
  terminal:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M12 15h5"/>',
  search:'<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
  modes:'<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>',
+ screen:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
  files:'<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>', file:'<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>', up:'<path d="M12 19V6M6 11l6-6 6 6"/>',
  link:'<circle cx="7" cy="12" r="3.5"/><circle cx="17" cy="12" r="3.5"/><path d="M10.5 12h3"/>'
 };
@@ -667,8 +671,38 @@ function modesPage(){
    grp(esc(h.name),card(
     m('terminal','터미널',ssh?'이 호스트에 SSH 로 접속한 명령 창을 엽니다':here+' 의 명령 창을 엽니다',btn('sec','열기','mopen','data-c=""'))+
     m('claude','터미널 Claude',(ssh?'접속한 뒤':'명령 창에서')+' Claude Code 를 바로 엽니다 · 작업 폴더 '+(h.workdir?esc(h.workdir):'홈')+' · 권한 '+perm,btn('sec','열기','mopen','data-c="1"'))+
+    m('screen','원격',ssh?'이 호스트의 화면을 보고 조작합니다':'SSH 호스트를 고르면 쓸 수 있습니다',btn('sec',S.mBusy==='r'?'여는 중…':'열기','mremote',ssh&&!S.mBusy?'data-c=""':'disabled'))+
+    m('screen','원격 Claude',ssh?'화면을 보면서 그 PC 의 Claude Code 명령 창을 함께 씁니다':'SSH 호스트를 고르면 쓸 수 있습니다',btn('sec',S.mBusy==='c'?'여는 중…':'열기','mremote',ssh&&!S.mBusy?'data-c="1"':'disabled'))+
     m('files','파일전송',ssh?here+' 와 이 호스트 사이에 파일과 폴더를 주고받습니다(SFTP)':'SSH 호스트를 고르면 쓸 수 있습니다',btn('sec','열기','mfiles',ssh?'':'disabled'))),
-    S.mErr?'<span style="color:var(--del)">'+esc(S.mErr)+'</span>':'모두 SSH 로 암호화된 통로를 씁니다. 작업 폴더와 권한은 「Claude Code」 화면에서 바꿉니다');
+    S.mErr?'<span style="color:var(--del)">'+esc(S.mErr)+'</span>':'모두 SSH 로 암호화된 통로를 씁니다. 작업 폴더와 권한은 「Claude Code」 화면에서 바꿉니다')+
+   sharePage(here);
+}
+/* 이 PC 화면 내주기. 상대는 이 PC 에 SSH 로 접속한 뒤 여기서 정한 비밀번호까지 맞아야 볼 수 있다 */
+function sharePage(here){
+  const R=S.rem;if(!R)return '';
+  const t=here+' 화면 내주기';
+  if(R.blocked)return grp(t,card(row('쓸 수 없음',esc(R.blocked),'')));
+  const need=!R.password;
+  const st=R.running?(R.session?'누군가 보고 있습니다':'켜져 있습니다. 접속을 기다립니다'):need?'먼저 비밀번호를 정하세요':'꺼져 있습니다';
+  return grp(t,card(
+    row('다른 PC 에서 보고 조작하기',st,tg('remOn',R.on))+
+    row('보기만 허용','켜면 마우스, 키보드, 클립보드, 파일을 받지 않습니다',tg('remView',R.viewOnly))+
+    '<div class="row"><div class="lbl"><div class="t">원격 비밀번호</div><div class="d">'+(need?'10자 이상':'정해져 있습니다. 바꾸려면 새로 적으세요')+'</div></div><div class="rt"><input class="in" type="password" id="rempw" autocomplete="new-password" placeholder="10자 이상" style="width:170px"> '+btn('sec','저장','rempw')+'</div></div>'),
+    S.remErr||R.error?'<span style="color:var(--del)">'+esc(S.remErr||R.error)+'</span>':'바깥 포트는 열지 않습니다. '+here+' 에 SSH 로 접속할 수 있는 PC 에서, 이 비밀번호를 알아야 볼 수 있습니다');
+}
+async function remSet(p){
+  S.remErr='';
+  try{S.rem=await call('remote.set',p);flash()}catch(e){S.remErr=String(e.message||e);try{S.rem=await call('remote.status')}catch(_){}}
+  if(S.tab==='modes'&&S.mv!=='files')render(true);
+}
+let remT=0;
+async function remPoll(){
+  clearTimeout(remT);
+  if(S.tab!=='modes'||S.mv==='files')return;
+  let v;try{v=await call('remote.status')}catch(e){return}
+  const ae=document.activeElement,typing=ae&&ae.id==='rempw',filled=$('#rempw')&&$('#rempw').value;
+  if(JSON.stringify(v)!==JSON.stringify(S.rem)&&!typing&&!filled){S.rem=v;render(true)}
+  remT=setTimeout(remPoll,3000);
 }
 const FS={host:'',l:null,r:null,sel:{l:new Set(),r:new Set()},err:{l:'',r:''},busy:{l:false,r:false},job:null,ask:null,nf:null,tok:0};
 function fsReset(host){FS.host=host;FS.l=FS.r=null;FS.sel={l:new Set(),r:new Set()};FS.err={l:'',r:''};FS.busy={l:false,r:false};FS.ask=null;FS.nf=null;FS.tok++}
@@ -743,8 +777,15 @@ async function fsStart(s,replace){
 async function modeAct(a,el){
   const s=el.dataset.s;
   if(a==='mopen'){S.mErr='';try{await call('terminal.open',{name:selHost(false).h.name,claude:!!el.dataset.c})}catch(e){S.mErr=String(e.message||e)}render(true)}
+  else if(a==='mremote'){
+    if(S.mBusy)return;
+    const n=selHost(false).h.name,c=!!el.dataset.c;S.mErr='';S.mBusy=c?'c':'r';render(true);
+    try{S.rem=await call('remote.open',{name:n});if(c)await call('terminal.open',{name:n,claude:true})}catch(e){S.mErr=String(e.message||e)}
+    S.mBusy='';if(S.tab==='modes'&&S.mv!=='files')render(true)}
+  else if(a==='rempw'){const v=$('#rempw').value;if(!v){S.remErr='비밀번호를 적으세요';render(true);return}
+    $('#rempw').value='';await remSet({password:v})}
   else if(a==='mfiles'){const n=selHost(false).h.name;S.mv='files';if(FS.host!==n)fsReset(n);render();if(!FS.l)fsLoad('l','');if(!FS.r)fsLoad('r','');fsPoll()}
-  else if(a==='mback'){S.mv='main';render()}
+  else if(a==='mback'){S.mv='main';render();remPoll()}
   else if(a==='fsel'){
     const r=FS[s].rows[+el.dataset.i],n=r.name,x=FS.sel[s],k=s+n,now=Date.now();
     /* 누를 때마다 목록을 다시 그려 dblclick 이 안 올 수 있으므로 시각으로 잰다 */
@@ -1180,6 +1221,7 @@ async function enter(tab){
     if(tab==='logs')await loadLogs();
     else if(tab==='jobs')await loadJobs(false);
     else if(tab==='security'){const g=await call('security.get');S.sec=g;if(S.tab==='security')render(true)}
+    else if(tab==='modes')remPoll();
     else if(tab==='terminal'){S.tv='main';S.term=await call('terminal.get');if(S.tab==='terminal')render(true)}
     else if(tab==='link'){await loadLink()}
     else if(tab==='behavior'){S.beh=await call('behavior.get');await loadTunnel();if(S.tab==='behavior')render(true)}
@@ -1296,13 +1338,15 @@ document.addEventListener('click',async e=>{
    case 'tcred':S.tv='credits';render();break;
    case 'isoClose':{if(confirm('격리 실행 중인 프로그램을 모두 닫습니다. 저장하지 않은 작업은 사라집니다.')){try{await call('isolation.close_all')}catch(err){}await loadTunnel();render(true);flash()}break}
    case 'lk':await linkAct(el);break;
-   case 'mopen':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
+   case 'mopen':case 'mremote':case 'rempw':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
    case 'tg':{
      const k=el.dataset.k;
      if(k==='asRoot'){const F=S.F;await doSave();const hh=S.hosts.find(x=>x.name===F.orig);if(!hh)break;const r=await call('hosts.save',{original:hh.name,host:{run_as_root:!hh.run_as_root}});if(r.saved){S.hosts=r.hosts;render(true);flash()}}
      else if(k==='desktop'){const F=S.F;await doSave();const hh=S.hosts.find(x=>x.name===F.orig);if(!hh)break;const r=await call('hosts.save',{original:hh.name,host:{desktop:!hh.desktop}});if(r.saved){S.hosts=r.hosts;render(true);flash()}}
      else if(k==='tunnel'){const v=!S.beh.tunnel;try{S.beh=await call('behavior.set',{tunnel:v})}catch(err){S.tunErr=err.message}render(true);flash();setTimeout(loadTunnel,1500);setTimeout(loadTunnel,7000)}
      else if(k==='autoKey'){const s=selHost(true);if(!s.h)break;const r=await call('hosts.save',{original:s.h.name,host:{accept_new_host_key:!s.h.accept_new_host_key}});if(r.saved){S.hosts=r.hosts;render(true);flash()}}
+     else if(k==='remOn')await remSet({on:!(S.rem&&S.rem.on)});
+     else if(k==='remView')await remSet({viewOnly:!(S.rem&&S.rem.viewOnly)});
      else if(k==='hwpGuard'){const v=!(S.auto&&S.auto.hwpGuard);S.auto.hwpGuard=v;render(true);S.beh=await call('behavior.set',{hwpGuard:v});await loadTunnel();flash()}
      else{const v=!S.beh[k];S.beh[k]=v;render(true);const o={};o[k]=v;S.beh=await call('behavior.set',o);render(true);flash()}
      break}

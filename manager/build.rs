@@ -10,6 +10,21 @@ fn main() {
         println!("cargo:rerun-if-changed={p}");
         println!("cargo:rustc-cfg=claudy_embed_link");
     }
+    // 원격 화면 프로그램 두 개도 같은 방법으로 담는다
+    println!("cargo::rustc-check-cfg=cfg(claudy_embed_grc)");
+    let grc: Vec<String> = ["CLAUDY_GRC_HOST_EXE", "CLAUDY_GRC_VIEWER_EXE"]
+        .iter()
+        .filter_map(|k| {
+            println!("cargo:rerun-if-env-changed={k}");
+            std::env::var(k).ok().filter(|p| !p.is_empty())
+        })
+        .collect();
+    if grc.len() == 2 {
+        for p in &grc {
+            println!("cargo:rerun-if-changed={p}");
+        }
+        println!("cargo:rustc-cfg=claudy_embed_grc");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // 실행 파일의 버전 정보를 Cargo.toml 의 version 과 맞춘다
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();

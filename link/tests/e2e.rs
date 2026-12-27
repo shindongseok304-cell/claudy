@@ -483,3 +483,20 @@ async fn grc_host_and_viewer_talk_through_desk_service() {
     assert!(o.status.success(), "뷰어 실패: {text}");
     assert!(!text.contains("받지 못함"), "화면이 통로를 건너오지 않음: {text}");
 }
+
+/// 자리가 다 차면 새 연결은 바로 끊기고, 자리가 나면 다시 받는다
+#[tokio::test]
+async fn relay_refuses_connections_over_the_limit() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let mut o = RelayOpts::new(vec![]);
+    o.max_conns = 2;
+    tokio::spawn(relay::serve(l, o));
+    let url = format!("ws://{addr}/v1/control");
+    let a = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    let _b = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
+    assert!(tokio_tungstenite::connect_async(url.as_str()).await.is_err());
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(tokio_tungstenite::connect_async(url.as_str()).await.is_ok());
+}

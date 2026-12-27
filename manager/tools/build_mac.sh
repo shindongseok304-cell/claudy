@@ -15,6 +15,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/ClaudyManager "$APP/Contents/MacOS/Claudy"
 # 로그인과 기기 연결을 맡는 실행 파일. 설정 앱은 자기 곁에서 찾는다
 cp ../link/target/release/claudy-link "$APP/Contents/MacOS/claudy-link"
+# 원격 화면을 보는 프로그램(GRC 포크)
+[[ ! -d ../grc ]] || cp ../grc/target/release/grc-viewer-gui "$APP/Contents/MacOS/grc-viewer-gui"
 
 # 아이콘: res/app.ico 의 가장 큰 그림으로 icns 를 만든다
 TMP=$(mktemp -d)

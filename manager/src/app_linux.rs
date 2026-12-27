@@ -46,7 +46,7 @@ struct TrayMenu {
 }
 
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update" | "app.update_install") || cmd.starts_with("link.") || cmd.starts_with("files.")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update" | "app.update_install") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
 }
 
 fn reply_text(r: Result<Value, String>) -> String {

@@ -13,7 +13,9 @@ echo "서버 설치: $dest/claudy ($("$dest/claudy" --version))"
 # 설정 앱(있을 때만)
 if [ -f "$here/ClaudyManager" ]; then
   install -m 755 "$here/ClaudyManager" "$dest/ClaudyManager"
-  [ -f "$here/claudy-link" ] && install -m 755 "$here/claudy-link" "$dest/claudy-link"
+  for f in claudy-link grc-host grc-viewer-gui; do
+    [ -f "$here/$f" ] && install -m 755 "$here/$f" "$dest/$f"
+  done
   [ -f "$here/claudy.png" ] && install -m 644 "$here/claudy.png" "$dest/claudy.png"
   cp "$here/MANAGER_VERSION" "$dest/MANAGER_VERSION" 2>/dev/null || true
   cat > "$HOME/.local/share/applications/claudy.desktop" <<DESK

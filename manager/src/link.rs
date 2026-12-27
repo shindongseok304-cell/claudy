@@ -9,39 +9,15 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-/// claudy-link 실행 파일. 설정 앱과 같은 폴더에서 찾는다
-pub fn exe() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "claudy-link.exe" } else { "claudy-link" };
-    let p = std::env::current_exe().ok()?.parent()?.join(name);
-    if p.exists() { Some(p) } else { unpacked() }
-}
-
-/// Windows 판은 설정 앱 안에 claudy-link 를 담아 배포한다. 이전 판의 갱신기도 설정 앱 하나만 바꾸면 되기 때문이다.
-/// 내용으로 이름을 지어 <데이터 폴더>/bin 에 풀어 쓰므로, 실행 중인 이전 파일을 건드리지 않는다
 #[cfg(claudy_embed_link)]
-fn unpacked() -> Option<PathBuf> {
-    use std::hash::{Hash, Hasher};
-    static P: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    P.get_or_init(|| {
-        const BIN: &[u8] = include_bytes!(env!("CLAUDY_LINK_EXE"));
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        BIN.hash(&mut h);
-        let dir = crate::paths::home_dir().join(".claudy").join("bin");
-        let p = dir.join(format!("claudy-link-{:016x}.exe", h.finish()));
-        if std::fs::read(&p).is_ok_and(|b| b == BIN) {
-            return Some(p);
-        }
-        std::fs::create_dir_all(&dir).ok()?;
-        let t = dir.join(format!("claudy-link-{}.tmp", std::process::id()));
-        std::fs::write(&t, BIN).ok()?;
-        std::fs::rename(&t, &p).ok()?;
-        Some(p)
-    })
-    .clone()
-}
+const BIN: Option<&[u8]> = Some(include_bytes!(env!("CLAUDY_LINK_EXE")));
 #[cfg(not(claudy_embed_link))]
-fn unpacked() -> Option<PathBuf> {
-    None
+const BIN: Option<&[u8]> = None;
+
+/// claudy-link 실행 파일
+pub fn exe() -> Option<PathBuf> {
+    static P: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    P.get_or_init(|| crate::bundle::find("claudy-link", BIN)).clone()
 }
 
 pub fn dir(data: &Path) -> PathBuf {

@@ -1,10 +1,9 @@
 name: 릴리스
+# 설치 파일은 GRC 소스가 있는 비공개 저장소에서 만들어 공개 저장소의 릴리스에 올린다(DEVELOP.md)
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 # 로그인에 쓰는 앱 정보와 중개 서버 주소. 저장소 설정에 없으면 비어 있고, 그때는 설정 앱의 「연결 설정」 에서 적는다
 env:
   CLAUDY_RELAY_URL: ${{ vars.CLAUDY_RELAY_URL }}
@@ -26,6 +25,7 @@ jobs:
             server
             manager
             link
+            ${{ github.event.repository.private && 'grc' || '' }}
       - name: 도구 설치
         run: |
           sudo apt-get update
@@ -49,6 +49,7 @@ jobs:
             server
             manager
             link
+            ${{ github.event.repository.private && 'grc' || '' }}
       - run: zsh scripts/build_mac.sh
       - name: 묶기(앱 서명 유지를 위해 tar 로 옮김)
         run: tar -C dist/bin -cf bin-mac.tar mac
@@ -72,16 +73,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: bin-mac
-      - run: tar -C dist/bin -xf bin-mac.tar && chmod +x dist/bin/*/claudy dist/bin/linux-x86_64/ClaudyManager dist/bin/linux-x86_64/claudy-link
+      - run: tar -C dist/bin -xf bin-mac.tar && chmod +x dist/bin/*/claudy dist/bin/linux-x86_64/*
       - run: scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: release
           path: dist/release
-      - name: 릴리스에 올리기(태그일 때)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Claudy ${GITHUB_REF_NAME#v}" --notes "자동 빌드"
-          gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber

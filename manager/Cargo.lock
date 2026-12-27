@@ -195,6 +195,7 @@ dependencies = [
  "base64",
  "chrono",
  "embed-resource",
+ "libc",
  "raw-window-handle",
  "regex",
  "rfd",

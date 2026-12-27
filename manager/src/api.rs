@@ -30,6 +30,8 @@ pub struct AppState {
     pub tunnel_error: String,
     /// 기기 연결 실행기(로그인했을 때만 띄운다)
     pub link: crate::link::Agent,
+    /// 원격 화면(내주는 프로그램과 연 뷰어)
+    pub remote: crate::remote::Remote,
 }
 
 pub type Shared = Arc<Mutex<AppState>>;
@@ -53,6 +55,7 @@ impl AppState {
             tunnel: crate::tunnel::Tunnel::default(),
             tunnel_error: String::new(),
             link: crate::link::Agent::default(),
+            remote: crate::remote::Remote::default(),
         };
         st.load_hosts();
         match settings::load(&st.manager_file()) {
@@ -68,6 +71,9 @@ impl AppState {
         st.notes = notes;
         st.apply_tunnel();
         st.link.apply(&st.dd.dir);
+        // 준비될 때까지 기다리므로 창이 뜨는 것을 막지 않게 따로 띄운다
+        let (r, d) = (st.remote.clone(), st.dd.dir.clone());
+        std::thread::spawn(move || r.apply(&d));
         st
     }
 
@@ -75,6 +81,7 @@ impl AppState {
     pub fn stop_background(&self) {
         self.tunnel.stop();
         self.link.stop();
+        self.remote.stop(&self.dd.dir);
     }
 
     /// 동작 설정과 호스트 목록으로 터널을 맞춘다
@@ -736,6 +743,14 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             };
             let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
             crate::files::dispatch(c, h, o, args)
+        }
+        c if c.starts_with("remote.") => {
+            let (h, r, dir) = {
+                let s = lock(st);
+                (if c == "remote.open" { Some(pick_host(&s, args)?) } else { None }, s.remote.clone(), s.dd.dir.clone())
+            };
+            let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
+            crate::remote::dispatch(&r, &dir, c, h, o, args)
         }
         "terminal.fetch" => {
             let dir = lock(st).dd.dir.clone();

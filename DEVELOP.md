@@ -1,13 +1,15 @@
 # 개발 절차
 
-이 저장소가 Claudy 소스의 원본이다. 고치고, 시험하고, 판을 올리는 일은 모두 이 저장소에서 한다.
+이 저장소가 Claudy 소스의 원본이다. 원격 화면(`grc/`)만 비공개 저장소에 따로 둔다.
 
 ## 판올림
 
 1. `server/Cargo.toml` 의 `version` 과 `server/mcpb/manifest.json`·`manifest.mac.json` 의 `version` 을 함께 올린다
 2. 설정 앱을 고쳤으면 `manager/Cargo.toml` 의 `version` 과 `manager/ui/index.html` 의 시연용 판 번호를 올린다
 3. `main` 에 push 하면 「시험」 작업이 서버·설정 앱 시험을 돌린다
-4. `git tag v<판> && git push origin v<판>` 을 하면 「릴리스」 작업이 Windows·macOS·Linux 배포 파일 4종을 만들어 GitHub 릴리스에 올린다
+4. 원격 화면 소스(`grc/`)는 공개하지 않는다. 비공개 저장소는 이 저장소에 `grc/` 를 더한 것이고, 두 저장소의 나머지 파일은 같아야 한다
+5. 비공개 저장소에서 「릴리스」 작업을 손으로 돌려 Windows·macOS·Linux 배포 파일 4종을 만들고 받는다
+6. 이 저장소에 태그 `v<판>` 을 올리고, 받은 파일 4종으로 GitHub 릴리스를 만든다
 
 ## 직접 빌드
 

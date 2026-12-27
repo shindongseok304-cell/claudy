@@ -58,7 +58,14 @@ fn local_arg(p: &Path) -> String {
 }
 
 pub fn sftp_args(h: &Host, o: &HostOpts) -> Vec<String> {
-    let mut a: Vec<String> = ["-b", "-", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"].iter().map(|s| s.to_string()).collect();
+    let mut a = vec!["-b".to_string(), "-".into()];
+    a.extend(conn_args(h, o, "-P"));
+    a
+}
+
+/// 묻지 않고 접속하는 공통 인자와 접속 대상. 포트 옵션은 sftp 가 -P, ssh 가 -p 다
+pub(crate) fn conn_args(h: &Host, o: &HostOpts, port: &str) -> Vec<String> {
+    let mut a: Vec<String> = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"].iter().map(|s| s.to_string()).collect();
     a.extend(crate::proc::route_opts(h));
     if h.jump_via.is_none() && !o.proxy_type.is_empty() {
         a.push("-o".into());
@@ -72,7 +79,7 @@ pub fn sftp_args(h: &Host, o: &HostOpts) -> Vec<String> {
         a.push("-C".into());
     }
     if !h.port.trim().is_empty() {
-        a.push("-P".into());
+        a.push(port.into());
         a.push(h.port.trim().into());
     }
     if !h.identity_file.trim().is_empty() {
@@ -143,6 +150,19 @@ fn sftp(h: &Host, o: &HostOpts, batch: &str, limit: Option<u64>, cancel: Option<
     let out = crate::proc::decode(&out.join().unwrap_or_default());
     let err = crate::proc::decode(&err.join().unwrap_or_default());
     if status.success() { Ok(out) } else { Err(reason(&err)) }
+}
+
+/// 작은 글 파일 하나를 읽는다. 없으면 None. 경로는 접속한 사용자의 홈에서 본다
+pub(crate) fn read_small(h: &Host, o: &HostOpts, path: &str) -> Result<Option<String>, String> {
+    let tmp = std::env::temp_dir().join(format!("claudy-read-{}", tag()));
+    let r = sftp(h, o, &format!("get {} {}\n", q(path)?, q(&local_arg(&tmp))?), Some(LIST_SEC), None);
+    let text = std::fs::read_to_string(&tmp).ok();
+    let _ = std::fs::remove_file(&tmp);
+    match r {
+        Ok(_) => Ok(text.filter(|t| t.len() < 65536)),
+        Err(e) if e.contains("not found") || e.contains("No such file") => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// `ls -lan` 한 줄. 권한 링크수 uid gid 크기 월 일 시각 이름

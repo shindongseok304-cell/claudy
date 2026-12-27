@@ -293,6 +293,9 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             }
             let mut opts = RelayOpts::new(verifiers);
             opts.state_file = opt(&rest, "--state").map(PathBuf::from);
+            if let Some(n) = opt(&rest, "--max-conns") {
+                opts.max_conns = n.parse().ok().filter(|n| *n > 0).ok_or("--max-conns 는 1 이상의 수입니다")?;
+            }
             let l = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen} 를 열지 못했습니다: {e}"))?;
             eprintln!("relay: {listen} 에서 받는 중");
             relay::serve(l, opts).await;

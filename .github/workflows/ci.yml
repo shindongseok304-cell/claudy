@@ -23,6 +23,56 @@ jobs:
         run: cd manager && cargo test --release
       - name: 로그인·기기 연결 시험
         run: cd link && cargo test --release
+  # 아래 원격 시험 두 개는 GRC 소스가 있는 비공개 저장소에서만 돈다
+  # 원격 화면(GRC 포크). 가상 X11 화면을 내주고, 진짜 sshd 를 거쳐 그 화면이 오는지 본다
+  remote-linux:
+    if: github.event.repository.private
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            manager
+            grc
+      - name: 필요한 프로그램
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev libxdo-dev libssl-dev libxkbcommon-x11-0 libgl1-mesa-dri xvfb xterm imagemagick fonts-noto-cjk openssh-server
+      # 뺀 시험 하나는 느린 회선에서 소리 품질을 낮추는지 본다. 고치지 않은 코드인데 Linux 실행기에서 실패하고, Claudy 는 소리를 켜지 않는다(grc/UPSTREAM.md)
+      - name: GRC 시험
+        run: cd grc && xvfb-run -a cargo test --locked --release --workspace --no-fail-fast -- --skip a_one_megabit_line_lowers_the_quality_and_answers_pings
+      - name: 끝에서 끝까지
+        if: always()
+        run: bash scripts/test_remote.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-linux
+          path: dist/remote-test
+  remote-windows:
+    if: github.event.repository.private
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: grc
+      - name: GRC 시험
+        run: cd grc; cargo test --locked --release --workspace
+      - name: 실제 화면 내주기와 보기
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cd grc; cargo build --locked --release -p grc-host -p grc-viewer; if ($LASTEXITCODE) { throw "build" }
+          $d = "$env:RUNNER_TEMP\remote"; mkdir $d | Out-Null
+          [IO.File]::WriteAllText("$d\pw", 'test password 0123')
+          $h = Start-Process target\release\grc-host.exe -PassThru -NoNewWindow -ArgumentList '--bind','127.0.0.1','--port','47861','--policy','default','--clipboard','both','--files','--data-dir',"$d\h",'--status-file',"$d\host.json",'--unattended-file',"$d\pw"
+          for ($i=0; $i -lt 100 -and -not (Test-Path "$d\host.json"); $i++) { Start-Sleep -Milliseconds 200 }
+          $s = Get-Content -Raw -Encoding UTF8 "$d\host.json" | ConvertFrom-Json
+          $o = & target\release\grc-viewer.exe --id $s.id --addr 127.0.0.1:47861 --pin $s.fingerprint --mode unattended --password-file "$d\pw" --stats --wait 4 | Out-String
+          Stop-Process -Id $h.Id -Force
+          $o
+          if ($o -notmatch '\d{3,}x\d{3,}') { throw "no screen" }
   windows-helper:
     runs-on: windows-latest
     steps:

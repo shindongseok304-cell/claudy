@@ -14,6 +14,7 @@ Claudy 는 PuTTY 같은 SSH 접속 프로그램의 역할을 Claude 채팅에서
 |---|---|
 | `server/` | MCP 서버(Rust, rmcp). 실행 파일 하나 |
 | `link/` | 로그인과 기기 연결(Rust). 구글·네이버 로그인, 중개 서버, 기기 사이 종단간 암호화 |
+| `grc/` | 원격 화면(Rust). GenealogyRemoteControl v1.1.1.3 의 포크. **이 공개 저장소에는 소스가 없습니다.** 배포하는 설치 파일에는 들어 있고, 이 소스만으로 빌드하면 원격 두 모드를 뺀 판이 됩니다 |
 | `manager/` | 설정 앱(Rust, tao·wry). Windows WebView2, macOS WKWebView, Linux WebKitGTK |
 
 ## 도구 (서버 0.1.37, 18종)
