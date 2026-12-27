@@ -17,18 +17,22 @@ use crate::httpmini::{self, Req};
 use crate::util;
 
 /// 바깥으로 나가는 HTTPS 요청기(운영체제 TLS). 오류 상태도 본문을 읽는다
-pub fn http() -> ureq::Agent {
+/// 주소가 이 PC 안이 아니면 https 만 쓴다(다른 주소로 넘겨질 때도 마찬가지)
+pub fn http(url: &str) -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     let cfg = ureq::Agent::config_builder()
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
+        .https_only(!util::is_loopback_url(url))
         .build();
     ureq::Agent::new_with_config(cfg)
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Identity {
+    /// google | naver. 서비스가 다르면 계정 번호가 같아도 다른 계정이다
+    pub provider: String,
     pub sub: String,
     pub email: String,
     pub exp: u64,
@@ -45,6 +49,7 @@ struct Claims {
 }
 
 pub struct Verifier {
+    pub provider: String,
     pub jwks_url: String,
     pub issuers: Vec<String>,
     pub audience: String,
@@ -53,7 +58,7 @@ pub struct Verifier {
 
 impl Verifier {
     pub fn new(jwks_url: &str, issuers: &[String], audience: &str) -> Verifier {
-        Verifier { jwks_url: jwks_url.into(), issuers: issuers.to_vec(), audience: audience.into(), cache: Mutex::new(None) }
+        Verifier { provider: "google".into(), jwks_url: jwks_url.into(), issuers: issuers.to_vec(), audience: audience.into(), cache: Mutex::new(None) }
     }
 
     pub fn google(client_id: &str) -> Verifier {
@@ -61,8 +66,17 @@ impl Verifier {
         Verifier::new(crate::store::GOOGLE_JWKS, &iss, client_id)
     }
 
+    pub fn naver(client_id: &str) -> Verifier {
+        Verifier::new(crate::store::NAVER_JWKS, &[crate::store::NAVER_ISSUER.to_string()], client_id).named("naver")
+    }
+
+    pub fn named(mut self, provider: &str) -> Verifier {
+        self.provider = provider.into();
+        self
+    }
+
     fn fetch(&self) -> Result<JwkSet, String> {
-        let mut resp = http().get(&self.jwks_url).call().map_err(|e| format!("공개 키 목록을 받지 못했습니다: {e}"))?;
+        let mut resp = http(&self.jwks_url).get(&self.jwks_url).call().map_err(|e| format!("공개 키 목록을 받지 못했습니다: {e}"))?;
         let text = resp.body_mut().read_to_string().map_err(|e| format!("공개 키 목록을 읽지 못했습니다: {e}"))?;
         serde_json::from_str(&text).map_err(|e| format!("공개 키 목록 해석 실패: {e}"))
     }
@@ -106,8 +120,21 @@ impl Verifier {
         if c.sub.is_empty() {
             return Err("토큰에 계정 번호가 없습니다".into());
         }
-        Ok(Identity { sub: c.sub, email: c.email, exp: c.exp })
+        Ok(Identity { provider: self.provider.clone(), sub: c.sub, email: c.email, exp: c.exp })
     }
+}
+
+/// 토큰에 적힌 발급자. 어느 검증기로 볼지 고르는 데만 쓴다. 고른 검증기가 서명·발급자·대상을 다시 확인한다
+fn issuer_of(token: &str) -> Option<String> {
+    let body = util::unb64(token.split('.').nth(1)?)?;
+    serde_json::from_slice::<serde_json::Value>(&body).ok()?.get("iss")?.as_str().map(str::to_string)
+}
+
+/// 여러 로그인 서비스 가운데 토큰의 발급자에 맞는 것으로 확인한다(블로킹)
+pub fn verify_any(list: &[Verifier], token: &str) -> Result<Identity, String> {
+    let iss = issuer_of(token).ok_or("로그인 토큰 형식이 올바르지 않습니다")?;
+    let v = list.iter().find(|v| v.issuers.contains(&iss)).ok_or("중개 서버가 받지 않는 로그인 서비스입니다")?;
+    v.verify(token)
 }
 
 // ───────────── 모의 로그인 서버(개발·시험용) ─────────────
@@ -120,11 +147,17 @@ pub struct MockOpts {
     pub id_ttl: u64,
     /// 갱신 토큰 수명(초). 구글 Testing 상태의 7일 만료를 흉내 낼 때 쓴다. None 이면 만료 없음
     pub refresh_ttl: Option<u64>,
+    /// 갱신할 때마다 갱신 토큰을 새 것으로 바꾸고 이전 것을 버린다
+    pub rotate: bool,
+    /// 네이버처럼 전자우편을 토큰에 넣지 않는다
+    pub no_email: bool,
+    /// 갱신 응답에 로그인 토큰을 넣지 않는다
+    pub refresh_without_id: bool,
 }
 
 impl Default for MockOpts {
     fn default() -> Self {
-        MockOpts { audience: "mock-client".into(), id_ttl: 3600, refresh_ttl: None }
+        MockOpts { audience: "mock-client".into(), id_ttl: 3600, refresh_ttl: None, rotate: false, no_email: false, refresh_without_id: false }
     }
 }
 
@@ -132,8 +165,8 @@ struct MockState {
     opts: MockOpts,
     issuer: String,
     seed: [u8; 32],
-    /// code → (code_challenge, sub)
-    codes: HashMap<String, (String, String)>,
+    /// code → (code_challenge, sub, nonce)
+    codes: HashMap<String, (String, String, String)>,
     /// refresh token → (sub, 발급 시각)
     refresh: HashMap<String, (String, u64)>,
 }
@@ -143,8 +176,12 @@ struct MockClaims<'a> {
     iss: &'a str,
     aud: &'a str,
     sub: &'a str,
-    email: String,
-    email_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email_verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nonce: Option<&'a str>,
     iat: u64,
     exp: u64,
 }
@@ -154,7 +191,7 @@ impl MockState {
         util::b64(&ed25519_dalek::SigningKey::from_bytes(&self.seed).verifying_key().to_bytes())
     }
 
-    fn id_token(&self, sub: &str) -> String {
+    fn id_token(&self, sub: &str, nonce: Option<&str>) -> String {
         // Ed25519 개인 키의 PKCS#8 DER 머리 + 씨앗 32바이트
         let mut der = vec![0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
         der.extend_from_slice(&self.seed);
@@ -165,8 +202,9 @@ impl MockState {
             iss: &self.issuer,
             aud: &self.opts.audience,
             sub,
-            email: format!("{sub}@mock.invalid"),
-            email_verified: true,
+            email: (!self.opts.no_email).then(|| format!("{sub}@mock.invalid")),
+            email_verified: (!self.opts.no_email).then_some(true),
+            nonce,
             iat: now,
             exp: now + self.opts.id_ttl,
         };
@@ -195,7 +233,7 @@ fn mock_handle(st: &Mutex<MockState>, req: &Req) -> (u16, &'static str, Vec<u8>,
             }
             let hint = req.q("login_hint").filter(|s| !s.is_empty()).unwrap_or("user");
             let code = util::rand_token();
-            g.codes.insert(code.clone(), (challenge.to_string(), format!("mock-{hint}")));
+            g.codes.insert(code.clone(), (challenge.to_string(), format!("mock-{hint}"), req.q("nonce").unwrap_or("").to_string()));
             let loc = format!("{redirect}?code={}&state={}", util::pct(&code), util::pct(state));
             (302, "text/plain", Vec::new(), Some(loc))
         }
@@ -205,27 +243,37 @@ fn mock_handle(st: &Mutex<MockState>, req: &Req) -> (u16, &'static str, Vec<u8>,
             if get("client_id") != g.opts.audience {
                 return bad("invalid_client");
             }
-            let sub = match get("grant_type").as_str() {
+            let (sub, nonce) = match get("grant_type").as_str() {
                 "authorization_code" => {
-                    let Some((challenge, sub)) = g.codes.remove(&get("code")) else { return bad("invalid_grant") };
+                    let Some((challenge, sub, nonce)) = g.codes.remove(&get("code")) else { return bad("invalid_grant") };
                     let got = util::b64(&util::sha256(&[get("code_verifier").as_bytes()]));
                     if got != challenge {
                         return bad("invalid_grant");
                     }
-                    sub
+                    (sub, nonce)
                 }
                 "refresh_token" => {
                     let Some((sub, at)) = g.refresh.get(&get("refresh_token")).cloned() else { return bad("invalid_grant") };
                     if g.opts.refresh_ttl.is_some_and(|ttl| util::now_secs() >= at + ttl) {
                         return bad("invalid_grant");
                     }
-                    return json(serde_json::json!({ "id_token": g.id_token(&sub), "access_token": "mock", "expires_in": g.opts.id_ttl, "token_type": "Bearer" }));
+                    if g.opts.refresh_without_id {
+                        return json(serde_json::json!({ "access_token": "mock", "expires_in": g.opts.id_ttl, "token_type": "Bearer" }));
+                    }
+                    let mut v = serde_json::json!({ "id_token": g.id_token(&sub, None), "access_token": "mock", "expires_in": g.opts.id_ttl, "token_type": "Bearer" });
+                    if g.opts.rotate {
+                        g.refresh.remove(&get("refresh_token"));
+                        let rt = util::rand_token();
+                        g.refresh.insert(rt.clone(), (sub, util::now_secs()));
+                        v["refresh_token"] = rt.into();
+                    }
+                    return json(v);
                 }
                 _ => return bad("unsupported_grant_type"),
             };
             let rt = util::rand_token();
             g.refresh.insert(rt.clone(), (sub.clone(), util::now_secs()));
-            json(serde_json::json!({ "id_token": g.id_token(&sub), "access_token": "mock", "refresh_token": rt, "expires_in": g.opts.id_ttl, "token_type": "Bearer" }))
+            json(serde_json::json!({ "id_token": g.id_token(&sub, Some(&nonce)), "access_token": "mock", "refresh_token": rt, "expires_in": g.opts.id_ttl, "token_type": "Bearer" }))
         }
         _ => (404, "text/plain", b"not found".to_vec(), None),
     }

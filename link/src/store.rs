@@ -14,6 +14,16 @@ pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
 pub const GOOGLE_JWKS: &str = "https://www.googleapis.com/oauth2/v3/certs";
 pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 
+// 네이버 로그인(OpenID Connect). https://nid.naver.com/.well-known/openid-configuration 의 값
+pub const NAVER_AUTH: &str = "https://nid.naver.com/oauth2/authorize";
+pub const NAVER_TOKEN: &str = "https://nid.naver.com/oauth2/token";
+pub const NAVER_JWKS: &str = "https://nid.naver.com/oauth2/jwks";
+pub const NAVER_ISSUER: &str = "https://nid.naver.com";
+/// 네이버는 등록한 Callback URL 과 같은 주소로만 되돌려 준다. 그래서 포트를 고정한다
+pub const NAVER_CALLBACK_PORT: u16 = 47099;
+
+pub const PROVIDERS: [&str; 2] = ["google", "naver"];
+
 /// 받는 쪽이 내줄 수 있는 서비스 이름. 이 밖의 이름은 거절한다
 pub const SERVICES: [&str; 3] = ["ssh", "rdp", "desk"];
 const PORT_BASE: u16 = 47100;
@@ -21,6 +31,17 @@ const PORT_BASE: u16 = 47100;
 pub const SECRET_DEVICE_KEY: &str = "device_key";
 pub const SECRET_REFRESH: &str = "refresh_token";
 pub const SECRET_CLIENT: &str = "client_secret";
+pub const SECRET_NAVER_CLIENT: &str = "naver_client_secret";
+
+/// 화면에 쓰는 로그인 서비스 이름
+pub fn provider_label(p: &str) -> &'static str {
+    if p == "naver" { "네이버" } else { "구글" }
+}
+
+/// 빌드할 때 넣은 값. 비어 있으면 없는 것으로 본다
+fn built(v: Option<&'static str>) -> String {
+    v.unwrap_or("").trim().to_string()
+}
 
 fn default_services() -> BTreeMap<String, u16> {
     BTreeMap::from([("ssh".to_string(), 22u16)])
@@ -34,6 +55,12 @@ pub struct Settings {
     /// 구글 OAuth 클라이언트 ID(데스크톱 앱)
     #[serde(default)]
     pub client_id: String,
+    /// 네이버 애플리케이션 Client ID
+    #[serde(default)]
+    pub naver_client_id: String,
+    /// 로그인에 쓰는 서비스. google(기본) | naver
+    #[serde(default)]
+    pub provider: String,
     #[serde(default)]
     pub auth_url: String,
     #[serde(default)]
@@ -56,6 +83,8 @@ impl Default for Settings {
         Settings {
             relay_url: String::new(),
             client_id: String::new(),
+            naver_client_id: String::new(),
+            provider: String::new(),
             auth_url: String::new(),
             token_url: String::new(),
             accept_incoming: false,
@@ -74,19 +103,29 @@ impl Settings {
         option_env!("CLAUDY_RELAY_URL").unwrap_or("").trim_end_matches('/').to_string()
     }
 
+    pub fn provider(&self) -> &'static str {
+        if self.provider.trim() == "naver" { "naver" } else { "google" }
+    }
+
+    pub fn client_of(&self, provider: &str) -> String {
+        let (own, env) = if provider == "naver" {
+            (self.naver_client_id.trim(), option_env!("CLAUDY_NAVER_CLIENT_ID"))
+        } else {
+            (self.client_id.trim(), option_env!("CLAUDY_GOOGLE_CLIENT_ID"))
+        };
+        if own.is_empty() { built(env) } else { own.to_string() }
+    }
+
     pub fn client(&self) -> String {
-        if !self.client_id.trim().is_empty() {
-            return self.client_id.trim().to_string();
-        }
-        option_env!("CLAUDY_GOOGLE_CLIENT_ID").unwrap_or("").to_string()
+        self.client_of(self.provider())
     }
 
     pub fn auth(&self) -> String {
-        if self.auth_url.trim().is_empty() { GOOGLE_AUTH.into() } else { self.auth_url.trim().into() }
+        if self.auth_url.trim().is_empty() { (if self.provider() == "naver" { NAVER_AUTH } else { GOOGLE_AUTH }).into() } else { self.auth_url.trim().into() }
     }
 
     pub fn token(&self) -> String {
-        if self.token_url.trim().is_empty() { GOOGLE_TOKEN.into() } else { self.token_url.trim().into() }
+        if self.token_url.trim().is_empty() { (if self.provider() == "naver" { NAVER_TOKEN } else { GOOGLE_TOKEN }).into() } else { self.token_url.trim().into() }
     }
 
     pub fn name(&self) -> String {
@@ -270,12 +309,19 @@ impl Store {
         self.secrets.get(SECRET_REFRESH).and_then(|b| String::from_utf8(b).ok()).filter(|s| !s.is_empty())
     }
 
-    pub fn client_secret(&self) -> Option<String> {
+    pub fn client_secret(&self, provider: &str) -> Option<String> {
+        let (name, env) = if provider == "naver" {
+            // 배포 파일에 넣은 값은 누구나 꺼내 볼 수 있다. 네이버는 PKCE 로 보안 값 없이 교환할 수 있어(token_endpoint_auth_methods 의 none) 넣지 않는다.
+            // 구글 데스크톱 앱의 값은 구글 문서가 비밀로 보지 않는다고 밝힌 것이라 빌드에 넣을 수 있다
+            (SECRET_NAVER_CLIENT, None)
+        } else {
+            (SECRET_CLIENT, option_env!("CLAUDY_GOOGLE_CLIENT_SECRET"))
+        };
         self.secrets
-            .get(SECRET_CLIENT)
+            .get(name)
             .and_then(|b| String::from_utf8(b).ok())
             .filter(|s| !s.is_empty())
-            .or_else(|| option_env!("CLAUDY_GOOGLE_CLIENT_SECRET").map(str::to_string))
+            .or_else(|| Some(built(env)).filter(|s| !s.is_empty()))
     }
 
     /// 실행 기록 한 줄. 비밀값을 넣지 않는다. 1MB 를 넘으면 비운다
@@ -306,6 +352,17 @@ mod tests {
         assert!(!s.accept_incoming);
         assert!(s.offers().is_empty());
         assert_eq!(s.services.get("ssh"), Some(&22));
+    }
+
+    #[test]
+    fn provider_picks_endpoints_and_client() {
+        let mut s = Settings { client_id: "g".into(), naver_client_id: "n".into(), ..Settings::default() };
+        assert_eq!((s.provider(), s.client().as_str(), s.auth().as_str()), ("google", "g", GOOGLE_AUTH));
+        s.provider = "naver".into();
+        assert_eq!((s.provider(), s.client().as_str(), s.token().as_str()), ("naver", "n", NAVER_TOKEN));
+        // 이전 판의 설정 파일(provider 없음)은 구글로 읽는다
+        let old: Settings = serde_json::from_str(r#"{"client_id":"x"}"#).unwrap();
+        assert_eq!(old.provider(), "google");
     }
 
     #[test]

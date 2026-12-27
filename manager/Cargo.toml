@@ -1,6 +1,6 @@
 [package]
 name = "claudy-manager"
-version = "0.6.26"
+version = "0.6.27"
 edition = "2024"
 description = "Claudy 설정 프로그램 (Windows WebView2, macOS WKWebView, Linux WebKitGTK 화면)"
 
@@ -51,6 +51,7 @@ rfd = { version = "0.17", default-features = false }
 tray-icon = "0.26"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 wry = "0.57"
 tao = "0.37"
 rfd = { version = "0.17", default-features = false, features = ["gtk3"] }

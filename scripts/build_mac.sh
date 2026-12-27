@@ -12,6 +12,9 @@ rm -rf $OUT && mkdir -p $OUT
 cp server/target/release/claudy $OUT/claudy
 # 앱을 앞으로 꺼내지 않고 조작하는 도구(mac_ui 가 부른다). 서버와 같은 폴더에 둔다
 swiftc -O packaging/axbg/axbg.swift -o $OUT/axbg
+(cd link && cargo build --release)
+# 원격 화면. Mac 은 보는 쪽만 만든다(내주는 기능이 GRC 에 없다)
+[[ ! -d grc ]] || (cd grc && CARGO_PROFILE_RELEASE_STRIP=true cargo build --locked --release -p grc-viewer-gui)
 (cd manager && zsh tools/build_mac.sh)
 cp -R manager/dist/Claudy.app $OUT/Claudy.app
 if [[ -n "${CLAUDY_SIGN:-}" ]]; then

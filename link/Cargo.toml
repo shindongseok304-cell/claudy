@@ -1,8 +1,8 @@
 ﻿[package]
 name = "claudy-link"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Claudy 湲곌린 ?곌껐. 援ш? 濡쒓렇?? 湲곌린 ?깅줉, 以묎컻 ?쒕쾭, 醫낅떒媛??뷀샇???듬줈"
+description = "Claudy 기기 연결. 구글·네이버 로그인, 기기 등록, 중개 서버, 종단간 암호화 통로"
 license = "MIT"
 
 [lib]

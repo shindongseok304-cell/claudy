@@ -106,7 +106,7 @@ fn job() -> Option<isize> {
 }
 
 #[cfg(windows)]
-fn bind_to_job(child: &Child) {
+pub(crate) fn bind_to_job(child: &Child) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     if let Some(j) = job() {
@@ -162,7 +162,7 @@ pub struct Tunnel(Arc<Mutex<Inner>>);
 
 const RETRY: Duration = Duration::from_secs(15);
 
-fn ssh_program() -> String {
+pub(crate) fn ssh_program() -> String {
     #[cfg(windows)]
     {
         let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());

@@ -479,6 +479,102 @@ pub fn command_line_with(h: &Host, o: &HostOpts) -> String {
     a.join(" ")
 }
 
+fn utf16_b64(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>())
+}
+
+/// Claude 에 줄 권한 인자. 호스트에 적어 둔 값만 쓰고, 비어 있으면 그 창에서 Claude 가 묻게 둔다
+fn claude_flags(h: &Host) -> &'static str {
+    match h.claude_permissions.trim() {
+        "skip" => " --dangerously-skip-permissions",
+        "accept_edits" => " --permission-mode acceptEdits",
+        _ => "",
+    }
+}
+
+/// 접속 후 명령(ssh 만). 빈 줄과 주석은 뺀다
+fn startup_lines(h: &Host) -> Vec<&str> {
+    if h.kind.trim() != "ssh" {
+        return Vec::new();
+    }
+    h.startup.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+}
+
+/// ~/ 로 시작하면 홈으로 풀리게 두고 나머지는 인용한다
+fn sh_path(p: &str) -> String {
+    match p.strip_prefix("~/") {
+        Some(r) => format!("\"$HOME\"/{}", crate::proc::sh_quote(r)),
+        None if p == "~" => "\"$HOME\"".into(),
+        None => crate::proc::sh_quote(p),
+    }
+}
+
+/// 작업 폴더로 가서 Claude Code 를 열고, 끝나면 셸로 남는 스크립트(macOS·Linux)
+fn claude_sh(h: &Host) -> String {
+    let bin = if h.claude.trim().is_empty() { "claude" } else { h.claude.trim() };
+    let mut s = String::from("unset CLAUDY_RUN\nPATH=\"$HOME/.local/bin:$HOME/.claude/local:$PATH:/opt/homebrew/bin:/usr/local/bin\"; export PATH\nok=1\n");
+    if !h.workdir.trim().is_empty() {
+        s.push_str(&format!("cd {} || ok=0\n", sh_path(h.workdir.trim())));
+    }
+    let up = startup_lines(h);
+    if !up.is_empty() {
+        s.push_str(&format!("[ $ok = 1 ] && {{\n{}\n}} || ok=0\n", up.join(" &&\n")));
+    }
+    s.push_str(&format!(
+        "if [ $ok = 1 ]; then\n{}{}\n[ $? = 127 ] && echo 'Claude Code 를 찾지 못했습니다. 설치했는지, Claudy 의 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.'\nelse echo '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.'\nfi\nexec \"${{SHELL:-/bin/sh}}\" -l\n",
+        sh_path(bin),
+        claude_flags(h)
+    ));
+    s
+}
+
+/// 위 스크립트를 어떤 로그인 셸에서도 그대로 전해지는 한 줄로. 로그인 셸로 돌려 사용자의 PATH 를 쓴다
+fn claude_sh_line(h: &Host) -> String {
+    use base64::Engine;
+    let outer = format!(
+        "CLAUDY_RUN={}; export CLAUDY_RUN\ncase \"$SHELL\" in */bash|*/zsh) S=$SHELL;; *) S=/bin/sh;; esac\nexec \"$S\" -lc 'eval \"$CLAUDY_RUN\"'\n",
+        crate::proc::sh_quote(&claude_sh(h))
+    );
+    format!("/bin/sh -c 'eval \"$(echo {} | base64 -d)\"'", base64::engine::general_purpose::STANDARD.encode(outer))
+}
+
+/// Windows 쪽 스크립트. 창은 -NoExit 로 남는다
+fn claude_ps(h: &Host) -> String {
+    let sq = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let bin = if h.claude.trim().is_empty() { "claude" } else { h.claude.trim() };
+    let mut s = String::from("$env:Path = \"$env:USERPROFILE\\.local\\bin;$env:Path\"\n$ok = $true\n");
+    if !h.workdir.trim().is_empty() {
+        s.push_str(&format!("try {{ Set-Location -LiteralPath {} -ErrorAction Stop }} catch {{ $ok = $false }}\n", sq(h.workdir.trim())));
+    }
+    for l in startup_lines(h) {
+        s.push_str(&format!("if ($ok) {{\n{l}\nif (-not $?) {{ $ok = $false }}\n}}\n"));
+    }
+    s.push_str(&format!(
+        "if (-not $ok) {{ Write-Host '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.' }}\nelseif (-not (Get-Command {b} -ErrorAction SilentlyContinue)) {{ Write-Host 'Claude Code 를 찾지 못했습니다. 설치했는지, Claudy 의 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.' }}\nelse {{ & {b}{} }}\n",
+        claude_flags(h),
+        b = sq(bin)
+    ));
+    s
+}
+
+/// 호스트에서 Claude Code 를 대화형으로 여는 명령줄. ssh 는 화면이 있는 접속(-t)으로 연다
+pub fn claude_command_line(h: &Host, o: &HostOpts) -> String {
+    let ps = |h: &Host| format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&claude_ps(h)));
+    if h.kind.trim() != "ssh" {
+        return if cfg!(windows) { ps(h) } else { claude_sh_line(h) };
+    }
+    let base = command_line_with(h, o);
+    let remote = if h.remote_windows() { ps(h) } else { claude_sh_line(h) };
+    let remote = if cfg!(windows) { quote(&remote) } else { crate::proc::sh_quote(&remote) };
+    format!("ssh -t{} {remote}", base.strip_prefix("ssh").unwrap_or(&base))
+}
+
+/// 터미널 창 이름
+fn title(h: &Host, claude: bool) -> String {
+    format!("{PREFIX}{}{}", h.name, if claude { " · Claude" } else { "" })
+}
+
 /// Windows Terminal 조각 설정 내용
 pub fn wt_fragment(cfg: &Value, dir: &Path, hosts: &[Host]) -> Value {
     let mut schemes: BTreeMap<String, Value> = BTreeMap::new();
@@ -493,7 +589,7 @@ pub fn wt_fragment(cfg: &Value, dir: &Path, hosts: &[Host]) -> Value {
         }
         schemes.insert(sname.clone(), Value::Object(s));
         let mut p = json!({
-            "name": format!("{PREFIX}{}", h.name),
+            "name": title(h, false),
             "guid": guid(&h.name),
             "commandline": command_line_with(h, &opts_for(cfg, &h.name)),
             "colorScheme": sname,
@@ -521,7 +617,12 @@ pub fn wt_fragment(cfg: &Value, dir: &Path, hosts: &[Host]) -> Value {
             p["backgroundImageStretchMode"] = json!(t.bg_stretch);
             p["backgroundImageAlignment"] = json!(t.bg_align);
         }
+        let mut c = p.clone();
+        c["name"] = json!(title(h, true));
+        c["guid"] = json!(guid(&format!("{}\nclaude", h.name)));
+        c["commandline"] = json!(claude_command_line(h, &o));
         profiles.push(p);
+        profiles.push(c);
     }
     json!({"$help": "Claudy 설정 앱이 만든 파일입니다. Claudy 의 「터미널」 화면에서 고칩니다.", "profiles": profiles, "schemes": schemes.into_values().collect::<Vec<_>>()})
 }
@@ -540,8 +641,8 @@ pub fn safe_name(s: &str) -> String {
 }
 
 /// macOS 명령. 세션 기록을 켜면 script 로 감싸 <데이터 폴더>/terminal/logs/호스트_날짜.log 에 남긴다
-pub fn mac_command(dir: &Path, h: &Host, o: &HostOpts) -> String {
-    let c = command_line_with(h, o);
+pub fn mac_command(dir: &Path, h: &Host, o: &HostOpts, claude: bool) -> String {
+    let c = if claude { claude_command_line(h, o) } else { command_line_with(h, o) };
     if !o.log {
         return c;
     }
@@ -549,6 +650,10 @@ pub fn mac_command(dir: &Path, h: &Host, o: &HostOpts) -> String {
     let _ = fs::create_dir_all(&ld);
     let inner = if c.is_empty() { "$SHELL -l".to_string() } else { c };
     format!("/bin/zsh -c 'script -q \"{}/{}_$(date +%Y%m%d-%H%M%S).log\" {}'", ld.display(), safe_name(&h.name), inner.replace('\'', "'\\''"))
+}
+
+fn mac_file(dir: &Path, h: &Host, claude: bool) -> PathBuf {
+    mac_dir(dir).join(format!("{}{}.terminal", safe_name(&h.name), if claude { "·claude" } else { "" }))
 }
 
 /// 터미널 프로그램에 적용
@@ -565,12 +670,13 @@ pub fn apply(dir: &Path, cfg: &Value, hosts: &[Host]) -> Result<(), String> {
     } else if cfg!(target_os = "macos") {
         let spec: Vec<Value> = hosts
             .iter()
-            .map(|h| {
+            .flat_map(|h| [(h, false), (h, true)])
+            .map(|(h, claude)| {
                 let t = theme_for(cfg, dir, &h.name);
                 json!({
-                    "file": mac_dir(dir).join(format!("{}.terminal", safe_name(&h.name))).display().to_string(),
-                    "name": format!("{PREFIX}{}", h.name),
-                    "command": mac_command(dir, h, &opts_for(cfg, &h.name)),
+                    "file": mac_file(dir, h, claude).display().to_string(),
+                    "name": title(h, claude),
+                    "command": mac_command(dir, h, &opts_for(cfg, &h.name), claude),
                     "close": match opts_for(cfg, &h.name).close.as_str() { "always" => 0, "never" => 2, "graceful" => 1, _ => -1 },
                     "colors": t.colors,
                     "font": if t.font.is_empty() { default_font().to_string() } else { t.font.clone() },
@@ -594,8 +700,28 @@ pub fn apply(dir: &Path, cfg: &Value, hosts: &[Host]) -> Result<(), String> {
     }
 }
 
-/// 호스트 터미널 열기
-pub fn open(dir: &Path, h: &Host) -> Result<(), String> {
+/// Linux 는 배포판마다 터미널이 달라 있는 것을 차례로 찾는다. 명령은 실행 파일로 써 두어 인용 차이를 없앤다
+#[cfg(target_os = "linux")]
+fn open_linux(dir: &Path, h: &Host, claude: bool) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let o = opts_for(&load(dir), &h.name);
+    let c = if claude { claude_command_line(h, &o) } else { command_line_with(h, &o) };
+    let d = dir.join("terminal").join("linux");
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let f = d.join(format!("{}{}.sh", safe_name(&h.name), if claude { "-claude" } else { "" }));
+    fs::write(&f, format!("#!/bin/sh\n{}\n", if c.is_empty() { "exec \"${SHELL:-/bin/sh}\" -l".to_string() } else { c })).map_err(|e| e.to_string())?;
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    for (t, a) in [("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xfce4-terminal", "-x"), ("xterm", "-e")] {
+        if let Ok(mut c) = std::process::Command::new(t).arg(a).arg(&f).spawn() {
+            std::thread::spawn(move || c.wait());
+            return Ok(());
+        }
+    }
+    Err("터미널 프로그램을 찾지 못했습니다. gnome-terminal 이나 xterm 을 설치하세요".into())
+}
+
+/// 호스트 터미널 열기. claude 면 그 안에서 Claude Code 까지 연다
+pub fn open(dir: &Path, h: &Host, claude: bool) -> Result<(), String> {
     if cfg!(windows) {
         #[cfg(windows)]
         {
@@ -603,7 +729,7 @@ pub fn open(dir: &Path, h: &Host) -> Result<(), String> {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let r = std::process::Command::new("cmd")
                 .args(["/C", "start", "", "wt.exe", "-p"])
-                .arg(format!("{PREFIX}{}", h.name))
+                .arg(title(h, claude))
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
             return r.map(|_| ()).map_err(|e| format!("Windows Terminal 을 열지 못했습니다: {e}"));
@@ -611,13 +737,16 @@ pub fn open(dir: &Path, h: &Host) -> Result<(), String> {
         #[allow(unreachable_code)]
         Ok(())
     } else if cfg!(target_os = "macos") {
-        let f = mac_dir(dir).join(format!("{}.terminal", safe_name(&h.name)));
+        let f = mac_file(dir, h, claude);
         if !f.is_file() {
             return Err("프로필 파일이 없습니다. 테마를 한 번 고르면 만들어집니다".into());
         }
         std::process::Command::new("/usr/bin/open").arg("-a").arg("Terminal").arg(&f).spawn().map(|_| ()).map_err(|e| e.to_string())
     } else {
-        Err("이 운영체제에서는 아직 터미널 열기를 지원하지 않습니다".into())
+        #[cfg(target_os = "linux")]
+        return open_linux(dir, h, claude);
+        #[allow(unreachable_code)]
+        Err("이 운영체제에서는 터미널 열기를 지원하지 않습니다".into())
     }
 }
 
@@ -676,7 +805,7 @@ fn pct(s: &str) -> String {
 
 pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let mut c = std::process::Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    c.args(["-sSL", "--fail", "--max-time", "180", "-A", "Claudy"]).args(args);
+    c.args(["-sSL", "--fail", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-time", "180", "-A", "Claudy"]).args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -771,7 +900,7 @@ mod tests {
         assert_eq!(p["font"]["face"], "D2Coding");
         assert_eq!(p["opacity"], 90);
         assert!(p["commandline"].as_str().unwrap().starts_with("ssh -p 2222 u@example.com"));
-        assert_eq!(f["profiles"][1]["colorScheme"], format!("Claudy · {DEFAULT_THEME}"));
+        assert_eq!(f["profiles"][2]["colorScheme"], format!("Claudy · {DEFAULT_THEME}"));
         assert_eq!(f["schemes"].as_array().unwrap().len(), 2);
         let _ = fs::remove_dir_all(&d);
     }
@@ -798,6 +927,87 @@ mod tests {
         assert_eq!(p["bellStyle"], "window");
         assert_eq!(p["closeOnExit"], "never");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn claude_command_keeps_permissions_explicit() {
+        let mut h = host("a", "local");
+        h.claude_permissions = String::new();
+        assert!(!claude_sh(&h).contains("permission"));
+        h.claude_permissions = "skip".into();
+        assert!(claude_sh(&h).contains("--dangerously-skip-permissions"));
+        h.claude_permissions = "accept_edits".into();
+        assert!(claude_ps(&h).contains("--permission-mode acceptEdits"));
+        h.startup = "exit 1".into();
+        assert!(!claude_sh(&h).contains("exit 1"), "접속 후 명령은 ssh 에서만");
+        let mut r = host("b", "ssh");
+        r.claude_permissions = String::new();
+        let c = claude_command_line(&r, &HostOpts::default());
+        assert!(c.starts_with("ssh -t ") && c.contains("base64 -d"), "{c}");
+        r.shell = "powershell".into();
+        assert!(claude_command_line(&r, &HostOpts::default()).contains("-NoExit -EncodedCommand"));
+    }
+
+    /// 만든 한 줄을 실제 셸 두 겹(ssh 가 하는 것처럼)으로 돌려 본다. 작업 폴더의 따옴표·공백도 그대로 전해져야 한다
+    #[cfg(unix)]
+    #[test]
+    fn claude_line_runs_through_shells() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("claudy cl'aude-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let bin = d.join("fake claude");
+        fs::write(&bin, "#!/bin/sh\necho \"RUN [$PWD] [$*]\"\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut h = host("a", "local");
+        h.claude = bin.display().to_string();
+        h.workdir = d.display().to_string();
+        h.claude_permissions = "accept_edits".into();
+        let run = |h: &Host| {
+            let mut out = String::new();
+            for sh in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
+                if !Path::new(sh).exists() {
+                    continue;
+                }
+                let o = std::process::Command::new("/bin/sh").arg("-c").arg(format!("{sh} -c {}", crate::proc::sh_quote(&claude_sh_line(h)))).env("SHELL", sh).stdin(std::process::Stdio::null()).output().unwrap();
+                let t = String::from_utf8_lossy(&o.stdout).to_string();
+                out.push_str(&format!("{sh}: {t}{}\n", String::from_utf8_lossy(&o.stderr)));
+            }
+            out
+        };
+        let real = fs::canonicalize(&d).unwrap();
+        let o = run(&h);
+        let shells = ["/bin/sh", "/bin/bash", "/bin/zsh"].iter().filter(|s| Path::new(s).exists()).count();
+        let hit = o.lines().filter(|l| l.contains("RUN [") && l.contains("--permission-mode acceptEdits") && (l.contains(&d.display().to_string()) || l.contains(&real.display().to_string()))).count();
+        assert_eq!(hit, shells, "{o}");
+        h.workdir = "/없는/폴더".into();
+        let o = run(&h);
+        assert!(!o.contains("RUN [") && o.contains("열지 않았습니다"), "{o}");
+        h.workdir = String::new();
+        h.claude = "claudy-no-such-claude".into();
+        assert!(run(&h).contains("찾지 못했습니다"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// 실제 ssh 로 확인한다. files.rs 의 real_round_trip 과 같은 환경 변수를 쓴다
+    #[cfg(unix)]
+    #[test]
+    fn claude_line_runs_over_real_ssh() {
+        let Ok(v) = std::env::var("CLAUDY_SFTP_TEST") else { return };
+        let p: Vec<&str> = v.split(':').collect();
+        let (user, addr) = p[0].split_once('@').unwrap();
+        let mut h = host("t", "ssh");
+        (h.host, h.user, h.port, h.identity_file) = (addr.into(), user.into(), p[1].into(), p[2].into());
+        h.claude = "/bin/echo".into();
+        h.claude_permissions = "accept_edits".into();
+        h.workdir = "/usr".into();
+        h.startup = "cd lib\nA='공백 있는 값'".into();
+        let c = claude_command_line(&h, &HostOpts::default()).replacen("ssh -t", "ssh -tt -o StrictHostKeyChecking=accept-new", 1);
+        // 작업 폴더에서 시작해 접속 후 명령까지 지난 뒤 claude 자리의 echo 가 돈다. 끝난 셸에는 pwd 를 보낸다
+        let mut ch = std::process::Command::new("/bin/sh").arg("-c").arg(c).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        use std::io::Write;
+        ch.stdin.take().unwrap().write_all(b"echo \"[$PWD]\"; exit\n").unwrap();
+        let o = String::from_utf8_lossy(&ch.wait_with_output().unwrap().stdout).to_string();
+        assert!(o.contains("--permission-mode acceptEdits") && o.contains("[/usr/lib]"), "{o}");
     }
 
     #[test]

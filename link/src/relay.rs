@@ -12,29 +12,32 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::idp::Verifier;
+use crate::idp::{Identity, Verifier, verify_any};
 use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
 use crate::util;
 
 type WsS = WebSocketStream<TcpStream>;
 
 pub struct RelayOpts {
-    pub verifier: Verifier,
+    /// 받아 줄 로그인 서비스(구글, 네이버)
+    pub verifiers: Vec<Verifier>,
     /// 기기 목록과 등록 해제 목록을 남길 파일. None 이면 메모리에만 둔다
     pub state_file: Option<PathBuf>,
     pub max_devices: usize,
     pub max_pending: usize,
+    /// 동시에 받는 연결 수. 앞단 웹 서버가 연결마다 프로세스를 하나씩 쓰므로(apache prefork) 같은 서버의 홈페이지 몫을 남긴다
+    pub max_conns: usize,
 }
 
 impl RelayOpts {
-    pub fn new(verifier: Verifier) -> RelayOpts {
-        RelayOpts { verifier, state_file: None, max_devices: 16, max_pending: 64 }
+    pub fn new(verifiers: Vec<Verifier>) -> RelayOpts {
+        RelayOpts { verifiers, state_file: None, max_devices: 16, max_pending: 64, max_conns: 40 }
     }
 }
 
@@ -58,7 +61,7 @@ struct Pending {
     tok_b: String,
     used_a: bool,
     used_b: bool,
-    slot: Option<WsS>,
+    slot: Option<(WsS, OwnedSemaphorePermit)>,
     created: Instant,
 }
 
@@ -124,8 +127,10 @@ impl Shared {
     }
 }
 
-fn account_key(sub: &str) -> String {
-    util::sha256(&[b"claudy-link account\n", sub.as_bytes()]).iter().map(|b| format!("{b:02x}")).collect()
+/// 계정 열쇠. 구글은 이전 판과 같은 값이고, 다른 서비스는 이름을 넣어 서로 겹치지 않게 한다
+fn account_key(id: &Identity) -> String {
+    let head = if id.provider == "google" { "claudy-link account\n".to_string() } else { format!("claudy-link account {}\n", id.provider) };
+    util::sha256(&[head.as_bytes(), id.sub.as_bytes()]).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn clean_name(s: &str) -> String {
@@ -175,7 +180,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
         return;
     }
     let sh2 = sh.clone();
-    let id = match tokio::task::spawn_blocking(move || sh2.opts.verifier.verify(&token)).await {
+    let id = match tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await {
         Ok(Ok(id)) => id,
         Ok(Err(e)) => {
             send(&mut tx, &FromRelay::Error { msg: e }).await;
@@ -183,7 +188,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
         }
         Err(_) => return,
     };
-    let key = account_key(&id.sub);
+    let key = account_key(&id);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FromRelay>();
     let registered = {
         let mut g = sh.lock();
@@ -248,9 +253,9 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
                     }
                     ToRelay::Auth { token } => {
                         let sh2 = sh.clone();
-                        let r = tokio::task::spawn_blocking(move || sh2.opts.verifier.verify(&token)).await;
+                        let r = tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await;
                         match r {
-                            Ok(Ok(n)) if account_key(&n.sub) == key => exp = n.exp,
+                            Ok(Ok(n)) if account_key(&n) == key => exp = n.exp,
                             _ => {
                                 send(&mut tx, &FromRelay::Error { msg: "로그인 갱신을 확인하지 못했습니다".into() }).await;
                                 break;
@@ -332,7 +337,7 @@ fn connect(sh: &Shared, key: &str, from: &str, rid: u64, to: &str) -> FromRelay 
     FromRelay::Chan { rid, id, token: tok_a, peer: to.to_string(), initiator: true }
 }
 
-async fn data(mut ws: WsS, sh: Arc<Shared>) {
+async fn data(mut ws: WsS, sh: Arc<Shared>, permit: OwnedSemaphorePermit) {
     let first = tokio::time::timeout(Duration::from_secs(10), ws.next()).await;
     let Ok(Some(Ok(Message::Text(t)))) = first else { return };
     let Ok(j) = serde_json::from_str::<Join>(t.as_str()) else { return };
@@ -353,12 +358,12 @@ async fn data(mut ws: WsS, sh: Arc<Shared>) {
                 Some(o)
             }
             None => {
-                p.slot = Some(ws);
+                p.slot = Some((ws, permit));
                 return;
             }
         }
     };
-    let Some(other) = other else { return };
+    let Some((other, _permit)) = other else { return };
     pipe(ws, other).await;
 }
 
@@ -395,7 +400,7 @@ async fn pipe(a: WsS, b: WsS) {
     }
 }
 
-async fn accept(stream: TcpStream, sh: Arc<Shared>) {
+async fn accept(stream: TcpStream, sh: Arc<Shared>, permit: OwnedSemaphorePermit) {
     let _ = stream.set_nodelay(true);
     let mut path = String::new();
     let cb = |req: &Request, resp: Response| {
@@ -407,13 +412,14 @@ async fn accept(stream: TcpStream, sh: Arc<Shared>) {
     let Ok(Ok(ws)) = ws else { return };
     match path.as_str() {
         "/v1/control" => control(ws, sh).await,
-        "/v1/chan" => data(ws, sh).await,
+        "/v1/chan" => data(ws, sh, permit).await,
         _ => {}
     }
 }
 
 /// 중개 서버를 돌린다. 끝나지 않는다
 pub async fn serve(listener: TcpListener, opts: RelayOpts) {
+    let room = Arc::new(Semaphore::new(opts.max_conns));
     let sh = Arc::new(Shared { opts, st: Mutex::new(State::default()) });
     sh.load();
     let janitor = sh.clone();
@@ -428,6 +434,8 @@ pub async fn serve(listener: TcpListener, opts: RelayOpts) {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         };
-        tokio::spawn(accept(stream, sh.clone()));
+        // 자리가 없으면 기다리게 두지 않고 바로 끊는다. 기기는 잠시 뒤 스스로 다시 붙는다
+        let Ok(permit) = room.clone().try_acquire_owned() else { continue };
+        tokio::spawn(accept(stream, sh.clone(), permit));
     }
 }

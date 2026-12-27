@@ -1744,7 +1744,7 @@ async fn resolve_version(v: &str) -> Result<String, String> {
     }
     let out = tokio::process::Command::new("sh")
         .arg("-c")
-        .arg(format!("curl -fsSL https://api.github.com/repos/{RELEASE_REPO}/releases/latest | sed -n 's/.*\"tag_name\": *\"v\\{{0,1\\}}\\([^\"]*\\)\".*/\\1/p' | head -1"))
+        .arg(format!("curl -fsSL --proto =https --proto-redir =https --tlsv1.2 https://api.github.com/repos/{RELEASE_REPO}/releases/latest | sed -n 's/.*\"tag_name\": *\"v\\{{0,1\\}}\\([^\"]*\\)\".*/\\1/p' | head -1"))
         .output()
         .await
         .map_err(|e| format!("최신 판을 확인하지 못했다: {e}"))?;
@@ -1785,7 +1785,7 @@ async fn self_update_mac(v: &str, manager: bool) -> Result<String, String> {
     let script = format!(
         r#"set -e
 T=$(mktemp -d); cd "$T"
-curl -fsSL -o m.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Mac.zip"
+curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o m.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Mac.zip"
 unzip -q m.zip; mkdir mc; unzip -q "Claudy_v{ver}_Mac/claudy-{ver}-mac.mcpb" -d mc
 if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/claudy com.claudy.server >/dev/null 2>&1 && echo "로컬 인증서로 서명"; else codesign --force --sign - --identifier com.claudy.server mc/server/claudy && echo "ad-hoc 서명"; fi
 E={ext}
@@ -1814,7 +1814,7 @@ async fn fetch_windows_release(v: &str) -> Result<(String, String, String), Stri
     let script = format!(
         r#"set -e
 rm -rf {d}; mkdir -p {d}; cd {d}
-curl -fsSL -o w.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Windows.zip"
+curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o w.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Windows.zip"
 unzip -q w.zip; mkdir mc; unzip -q "Claudy_v{ver}_Windows/claudy-{ver}-windows.mcpb" -d mc"#,
         repo = RELEASE_REPO,
     );
