@@ -158,7 +158,7 @@ impl Host {
             }
             "ssh" => {
                 if self.host.trim().is_empty() {
-                    errs.push(("host", "호스트 주소를 적어 주세요.".to_string()));
+                    errs.push(("host", "PC 주소를 적어 주세요.".to_string()));
                 }
                 if self.user.trim().is_empty() {
                     errs.push(("user", "사용자 이름을 적어 주세요.".to_string()));
@@ -340,13 +340,13 @@ impl Model {
     pub fn validate(&self) -> Vec<String> {
         let mut errs = Vec::new();
         if self.hosts.is_empty() {
-            errs.push("호스트가 하나도 없다. 최소 한 개가 있어야 한다.".to_string());
+            errs.push("PC가 하나도 없다. 최소 한 개가 있어야 한다.".to_string());
         }
         let mut seen = HashSet::new();
         for h in &self.hosts {
             let name = h.name.trim();
             if name.is_empty() {
-                errs.push("이름이 비어 있는 호스트가 있다.".to_string());
+                errs.push("이름이 비어 있는 PC가 있다.".to_string());
                 continue;
             }
             if !seen.insert(name) {
@@ -361,7 +361,7 @@ impl Model {
                 }
                 "ssh" => {
                     if h.host.trim().is_empty() || h.user.trim().is_empty() {
-                        errs.push(format!("ssh 호스트 `{name}` 은 호스트 이름과 사용자가 필요하다."));
+                        errs.push(format!("SSH로 접속하는 PC `{name}` 은 PC 주소와 사용자가 필요하다."));
                     }
                 }
                 other => errs.push(format!("`{name}` 의 종류는 local 또는 ssh 여야 한다 (현재: {other})")),
@@ -373,9 +373,9 @@ impl Model {
             let j = h.jump.trim();
             if !j.is_empty() {
                 match self.hosts.iter().find(|x| x.name.trim() == j) {
-                    None => errs.push(format!("`{name}` 의 경유 호스트 `{j}` 가 목록에 없다.")),
+                    None => errs.push(format!("`{name}` 의 경유 PC `{j}` 가 목록에 없다.")),
                     Some(x) if x.kind.trim() != "ssh" || !x.jump.trim().is_empty() || j == name => {
-                        errs.push(format!("`{name}` 의 경유 호스트 `{j}` 는 바로 접속하는 ssh 호스트여야 한다."))
+                        errs.push(format!("`{name}` 의 경유 PC `{j}` 는 SSH로 바로 접속하는 PC여야 한다."))
                     }
                     _ => {}
                 }

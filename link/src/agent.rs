@@ -92,7 +92,8 @@ fn stamp(p: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-fn jwt_exp(token: &str) -> u64 {
+/// ID 토큰이 끝나는 때. 읽지 못하면 0
+pub fn jwt_exp(token: &str) -> u64 {
     token
         .split('.')
         .nth(1)

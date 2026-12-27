@@ -18,17 +18,8 @@ cp ../link/target/release/claudy-link "$APP/Contents/MacOS/claudy-link"
 # 원격 화면을 내주고 보는 프로그램(GRC 포크)
 [[ ! -d ../grc ]] || cp ../grc/target/release/{grc-host,grc-viewer-gui} "$APP/Contents/MacOS/"
 
-# 아이콘: res/app.ico 의 가장 큰 그림으로 icns 를 만든다
-TMP=$(mktemp -d)
-sips -s format png res/app.ico --out "$TMP/base.png" >/dev/null
-mkdir "$TMP/Claudy.iconset"
-for s in 16 32 128 256 512; do
-  sips -z $s $s "$TMP/base.png" --out "$TMP/Claudy.iconset/icon_${s}x${s}.png" >/dev/null
-  d=$((s*2))
-  sips -z $d $d "$TMP/base.png" --out "$TMP/Claudy.iconset/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$TMP/Claudy.iconset" -o "$APP/Contents/Resources/Claudy.icns"
-rm -rf "$TMP"
+# 128픽셀 이상만 담은 파일이다. 16·32픽셀을 넣으면 macOS 27 이 회색 사각형 안에 가둬 보이므로 다시 만들지 않는다
+cp res/Claudy.icns "$APP/Contents/Resources/Claudy.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

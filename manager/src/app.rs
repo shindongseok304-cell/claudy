@@ -16,7 +16,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
 use serde_json::{Value, json};
-use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
@@ -38,6 +38,7 @@ use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 use claudy_manager::api::{self, AppState, Shared};
 use claudy_manager::paths;
 use claudy_manager::update::{self, Note};
+use claudy_manager::win_place;
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
@@ -47,8 +48,6 @@ const THEMES_JS: &str = include_str!("../ui/themes.js");
 /// Microsoft WebView2 SDK 의 WebView2Loader.dll(x64). 실행할 때 %LOCALAPPDATA%\\Claudy 에 풀어 읽는다.
 const LOADER_DLL: &[u8] = include_bytes!("../res/WebView2Loader.dll");
 
-const CLIENT_W: f64 = 720.0;
-const CLIENT_H: f64 = 520.0;
 const HOME_URL: &str = "http://claudy.localhost/index.html";
 
 const WINDOW_TITLE: &str = "Claudy 설정";
@@ -304,6 +303,7 @@ fn tray(stealth: bool) -> Result<(TrayIcon, TrayMenu), String> {
 fn show(window: &Window) {
     update::set_visible(true);
     window.set_visible(true);
+    win_place::keep_on_screen(window);
     window.set_minimized(false);
     window.set_focus();
 }
@@ -371,9 +371,8 @@ pub fn run() {
     let icon = Icon::from_resource(1, None).ok();
     let window = match WindowBuilder::new()
         .with_title(WINDOW_TITLE)
-        .with_inner_size(LogicalSize::new(CLIENT_W, CLIENT_H))
-        .with_resizable(false)
-        .with_maximizable(false)
+        .with_inner_size(LogicalSize::new(win_place::W, win_place::H))
+        .with_min_inner_size(LogicalSize::new(win_place::MIN_W, win_place::MIN_H))
         .with_visible(false)
         .with_skip_taskbar(stealth)
         .with_window_icon(icon.clone())
@@ -386,13 +385,7 @@ pub fn run() {
             return;
         }
     };
-    if let Some(m) = window.primary_monitor() {
-        let (ms, ws) = (m.size(), window.outer_size());
-        let mp = m.position();
-        let x = mp.x + (ms.width as i32 - ws.width as i32) / 2;
-        let y = mp.y + (ms.height as i32 - ws.height as i32) / 2;
-        window.set_outer_position(PhysicalPosition::new(x.max(mp.x), y.max(mp.y)));
-    }
+    win_place::restore(&window);
     let hwnd = window.hwnd();
     let dark = window.theme() == Theme::Dark;
     apply_titlebar(hwnd, dark);
@@ -472,6 +465,7 @@ pub fn run() {
                         "(async()=>{try{S.beh=await call('behavior.get');render(true)}catch(e){}})()",
                     );
                 } else if id == *m.quit.id() {
+                    win_place::save(&window);
                     st.lock().unwrap_or_else(|p| p.into_inner()).stop_background();
                     tray_icon.take();
                     *control_flow = ControlFlow::Exit;
@@ -485,7 +479,9 @@ pub fn run() {
                 apply_titlebar(hwnd, dark);
                 let _ = webview.set_background_color(background(dark));
             }
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => win_place::save(&window),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                win_place::save(&window);
                 if tray_icon.is_some() {
                     window.set_visible(false);
                     update::set_visible(false);

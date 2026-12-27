@@ -97,7 +97,7 @@ impl AppState {
             .model
             .as_ref()
             .and_then(|m| m.hosts.iter().find(|h| h.name.trim() == via))
-            .ok_or_else(|| if via.is_empty() { "터널 서버를 고르세요".to_string() } else { format!("`{via}` 호스트가 목록에 없습니다") })
+            .ok_or_else(|| if via.is_empty() { "터널 서버를 고르세요".to_string() } else { format!("`{via}` PC가 목록에 없습니다") })
             .and_then(|h| crate::tunnel::Spec::from_host(h, b.tunnel_remote_port, b.tunnel_local_port));
         match spec {
             Ok(s) => {
@@ -246,7 +246,7 @@ fn host_errors(h: &Host, others: &[&Host]) -> serde_json::Map<String, Value> {
     }
     let n = h.name.trim();
     if !n.is_empty() && others.iter().any(|o| o.name.trim() == n) {
-        out.insert("name".into(), Value::String(format!("같은 이름의 호스트가 있습니다: {n}")));
+        out.insert("name".into(), Value::String(format!("같은 이름의 PC가 있습니다: {n}")));
     }
     out
 }
@@ -260,7 +260,7 @@ fn cmd_hosts_save(st: &mut AppState, args: &Value) -> Result<Value, String> {
     let mut h = match idx {
         Some(i) => next.hosts[i].clone(),
         None if original.is_empty() => Host { kind: "ssh".into(), port: "22".into(), ..Default::default() },
-        None => return Err(format!("호스트를 찾을 수 없습니다: {original}")),
+        None => return Err(format!("PC를 찾을 수 없습니다: {original}")),
     };
     apply_fields(&mut h, &fields);
     let errors = {
@@ -284,12 +284,12 @@ fn cmd_hosts_delete(st: &mut AppState, args: &Value) -> Result<Value, String> {
     let m = need_model(st)?;
     let mut next = m.clone();
     if next.hosts.len() <= 1 && next.hosts.iter().any(|h| h.name == name) {
-        return Ok(json!({"saved": false, "message": "호스트는 최소 한 개가 있어야 합니다."}));
+        return Ok(json!({"saved": false, "message": "PC는 최소 한 개가 있어야 합니다."}));
     }
     let before = next.hosts.len();
     next.hosts.retain(|h| h.name != name);
     if next.hosts.len() == before {
-        return Err(format!("호스트를 찾을 수 없습니다: {name}"));
+        return Err(format!("PC를 찾을 수 없습니다: {name}"));
     }
     st.save_model(next)?;
     Ok(json!({"saved": true, "hosts": hosts_value(st)}))
@@ -308,7 +308,7 @@ fn pick_host(st: &AppState, args: &Value) -> Result<Host, String> {
     let name = arg_str(args, "name");
     let m = st.model.as_ref();
     m.and_then(|m| m.hosts.iter().find(|h| h.name == name).cloned().map(|h| h.with_jump(&m.hosts)))
-        .ok_or_else(|| format!("호스트를 찾을 수 없습니다: {name}"))
+        .ok_or_else(|| format!("PC를 찾을 수 없습니다: {name}"))
 }
 
 fn fmt_ms(ms: u128) -> String {
@@ -348,7 +348,7 @@ fn cmd_host_trust(h: Host) -> Result<Value, String> {
         return Ok(json!({"ok": false, "detail": e}));
     }
     if h.kind.trim() != "ssh" {
-        return Ok(json!({"ok": false, "detail": "SSH 호스트에서만 등록할 수 있습니다."}));
+        return Ok(json!({"ok": false, "detail": "SSH로 접속하는 PC에서만 등록할 수 있습니다."}));
     }
     let r = proc::run(&proc::hostkey_cmd(&h));
     let summary = proc::hostkey_summary(&r);
@@ -715,6 +715,10 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         }
         "admin.open" => {
             crate::admin::open(&arg_str(args, "id"))?;
+            Ok(Value::Null)
+        }
+        "admin.restart_claude" => {
+            crate::admin::restart_claude()?;
             Ok(Value::Null)
         }
         "tunnel.status" => Ok(tunnel_value(&lock(st))),

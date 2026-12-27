@@ -116,7 +116,7 @@ pub fn ssh_args(h: &Host, pubkey: &str) -> Vec<String> {
 /// 비밀번호로 접속해 키를 넣는다. 성공하면 개인키 경로를 돌려준다.
 pub fn install(h: &Host, home: &Path, password: &str) -> Result<PathBuf, String> {
     if h.kind.trim() != "ssh" || h.host.trim().is_empty() || h.user.trim().is_empty() {
-        return Err("SSH 호스트의 주소와 사용자를 먼저 적어 주세요.".into());
+        return Err("PC의 주소와 사용자를 먼저 적어 주세요.".into());
     }
     if password.is_empty() {
         return Err("비밀번호를 입력해 주세요.".into());

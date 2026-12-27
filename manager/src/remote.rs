@@ -298,7 +298,7 @@ impl Remote {
         json!({
             "blocked": host_blocked(),
             "viewer": viewer_exe().is_some(),
-            "permits": if cfg!(target_os = "macos") && host_blocked().is_none() { let p = permits(false); json!({"screen": p.screen, "input": p.input}) } else { Value::Null },
+            "permits": if cfg!(target_os = "macos") && host_blocked().is_none() { let p = permits(false); json!({"screen": p.screen, "input": p.input, "inputName": crate::admin::input_name()}) } else { Value::Null },
             "on": c.on,
             "viewOnly": c.view_only,
             "password": has_password(data),
@@ -351,7 +351,7 @@ impl Remote {
     pub fn open(&self, data: &Path, h: &Host, o: &HostOpts) -> Result<(), String> {
         let exe = viewer_exe().ok_or("원격 화면을 보는 프로그램이 이 판에 들어 있지 않습니다")?;
         if h.kind.trim() != "ssh" {
-            return Err("원격 화면은 SSH 호스트에서 씁니다".into());
+            return Err("원격 화면은 SSH로 접속하는 PC에서 씁니다".into());
         }
         let t = read_target(h, o)?;
         let port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| format!("통로 포트를 정하지 못했습니다: {e}"))?.port();
@@ -511,7 +511,7 @@ pub fn dispatch(r: &Remote, data: &Path, cmd: &str, host: Option<Host>, o: HostO
             Ok(r.value(data))
         }
         "remote.open" => {
-            let h = host.ok_or("호스트를 고르세요")?;
+            let h = host.ok_or("PC를 고르세요")?;
             r.open(data, &h, &o)?;
             Ok(r.value(data))
         }

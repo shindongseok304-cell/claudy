@@ -20,10 +20,12 @@ chmod +x "$SRV"; sign "$SRV" com.claudy.server
 sign "$APP" com.claudy.manager
 codesign --verify "$APP" || fail "새 설정 앱의 서명이 맞지 않음"
 # 쓸 수 없는 자리면 아무것도 바꾸기 전에 멈춘다
-mkdir -p "$(dirname "$DST")" "$HOME/Claudy/_old_app"
+# 옛 앱이 Spotlight 검색에 함께 나오지 않게 이름이 .noindex 로 끝나는 폴더에 둔다
+OA="$HOME/Claudy/_old_app"; [ -d "$OA" ] && [ ! -L "$OA" ] && [ ! -e "$OA.noindex" ] && mv "$OA" "$OA.noindex"
+mkdir -p "$(dirname "$DST")" "$OA.noindex"
 rm -rf "$DST.new"; ditto "$APP" "$DST.new" || fail "앱을 둘 자리에 쓸 수 없음"
 
-OLD="$HOME/Claudy/_old_app/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$OLD"
+OLD="$OA.noindex/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$OLD"
 put() { cp "$1" "$2.new" && chmod "$3" "$2.new" && mv -f "$2.new" "$2"; }
 E=""
 for d in "$HOME/Library/Application Support/Claude/Claude Extensions"/*/; do

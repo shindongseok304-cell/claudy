@@ -74,11 +74,11 @@ fn items(data: &Path) -> Vec<Value> {
     let g = |k: &str| s.as_ref().and_then(|v| v[k].as_bool());
     let (screen, input) = crate::remote::mac_permits();
     vec![
-        item("files", "Claude 가 쓰는 Claudy", "전체 디스크 접근 권한", "폴더마다 뜨는 「접근하려고 합니다」 창이 사라집니다", g("files")),
-        item("input", "Claude 가 쓰는 Claudy", "기기 제어 및 데이터 접근(손쉬운 사용)", "Final Cut Pro 같은 앱을 대신 조작합니다", g("input")),
-        item("screen", "Claude 가 쓰는 Claudy", "화면 기록", "화면과 창을 찍어 확인합니다", g("screen")),
-        item("input", "Claudy 설정 앱", "기기 제어 및 데이터 접근(손쉬운 사용)", "다른 PC 에서 이 Mac 을 조작합니다", Some(input)),
-        item("screen", "Claudy 설정 앱", "화면 기록", "다른 PC 에서 이 Mac 의 화면을 봅니다", Some(screen)),
+        item("files", "Claude용", "전체 디스크 접근 권한", "폴더마다 뜨는 「접근하려고 합니다」 창이 사라집니다.", g("files")),
+        item("input", "Claude용", input_name(), "Final Cut Pro 같은 앱을 대신 조작합니다.", g("input")),
+        item("screen", "Claude용", "화면 기록", "화면과 창을 찍어 확인합니다.", g("screen")),
+        item("input", "원격 접속용", input_name(), "다른 PC에서 이 Mac을 조작합니다.", Some(input)),
+        item("screen", "원격 접속용", "화면 기록", "다른 PC에서 이 Mac의 화면을 봅니다.", Some(screen)),
     ]
 }
 
@@ -89,15 +89,67 @@ fn items(_: &Path) -> Vec<Value> {
     let admin = out("whoami", &["/groups"]).map(|t| t.contains("S-1-5-32-544"));
     let sshd = out("sc", &["query", "sshd"]).map(|t| t.contains("RUNNING"));
     vec![
-        item("account", "Windows 계정", "관리자 계정", "프로그램 설치와 서비스 설정에 필요합니다", admin),
-        item("sshd", "Windows 서비스", "OpenSSH 서버", "다른 PC 에서 이 PC 로 접속하는 통로입니다", sshd),
+        item("account", "필요한 권한", "관리자 계정", "프로그램 설치와 서비스 설정에 필요합니다.", admin),
+        item("sshd", "필요한 권한", "OpenSSH 서버", "다른 PC에서 이 PC로 접속하는 통로입니다.", sshd),
     ]
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn items(_: &Path) -> Vec<Value> {
     let x11 = std::env::var_os("DISPLAY").is_some() && std::env::var("XDG_SESSION_TYPE").map(|v| v != "wayland").unwrap_or(true);
-    vec![item("x11", "화면", "X11 세션", "다른 PC 에서 이 화면을 보고 조작합니다. Wayland 에서는 되지 않습니다", Some(x11))]
+    vec![item("x11", "필요한 권한", "X11 세션", "다른 PC에서 이 화면을 보고 조작합니다. Wayland에서는 되지 않습니다.", Some(x11))]
+}
+
+/// 손쉬운 사용 권한이 시스템 설정에 나오는 이름. macOS 27 에서 바뀌었다
+#[cfg(target_os = "macos")]
+pub fn input_name() -> &'static str {
+    static N: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    N.get_or_init(|| {
+        let v = Command::new("/usr/bin/sw_vers").arg("-productVersion").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        input_name_for(&v)
+    })
+}
+#[cfg(not(target_os = "macos"))]
+pub fn input_name() -> &'static str {
+    ""
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn input_name_for(version: &str) -> &'static str {
+    if version.trim().split('.').next().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v < 27) { "손쉬운 사용" } else { "기기 제어 및 데이터 접근" }
+}
+
+/// Claude 앱을 끄고 다시 켠다. 새 권한과 새 서버는 Claude 를 다시 켜야 쓰인다. 사용자가 설정 화면에서 확인한 뒤에만 부른다
+#[cfg(target_os = "macos")]
+pub fn restart_claude() -> Result<(), String> {
+    restart_app(&["/Applications/Claude.app", &format!("{}/Applications/Claude.app", std::env::var("HOME").unwrap_or_default())])
+}
+#[cfg(not(target_os = "macos"))]
+pub fn restart_claude() -> Result<(), String> {
+    Err("이 PC 에서는 Claude 앱을 직접 다시 켜세요".into())
+}
+
+/// 앱의 주 프로세스에만 끝내라고 알린다(강제로 끄지 않는다). 스스로 끝나지 않으면 그대로 두고 알린다
+#[cfg(target_os = "macos")]
+fn restart_app(places: &[&str]) -> Result<(), String> {
+    let app = places.iter().map(Path::new).find(|p| p.is_dir()).ok_or("Claude 앱을 찾지 못했습니다")?;
+    let name = app.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+    let exe = app.join("Contents/MacOS").join(name).display().to_string();
+    let running = || -> Vec<String> {
+        let out = Command::new("/bin/ps").args(["-axo", "pid=,comm="]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        out.lines().filter_map(|l| l.trim().split_once(' ')).filter(|(_, c)| c.trim() == exe).map(|(p, _)| p.to_string()).collect()
+    };
+    for p in running() {
+        let _ = Command::new("/bin/kill").args(["-TERM", &p]).status();
+    }
+    for _ in 0..60 {
+        if running().is_empty() {
+            let st = Command::new("/usr/bin/open").arg("-g").arg(app).status().map_err(|e| e.to_string())?;
+            return if st.success() { Ok(()) } else { Err("Claude 를 다시 켜지 못했습니다. 직접 켜세요".into()) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Err("Claude 가 꺼지지 않았습니다. Claude 에서 직접 종료한 뒤 다시 켜세요".into())
 }
 
 /// 그 권한을 켜는 설정 화면을 연다. 켜는 것은 사용자가 한다
@@ -138,7 +190,7 @@ pub fn claim_bundle() {
     const LS: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     let Some(me) = std::env::current_exe().ok().and_then(|p| p.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)) else { return };
     let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
-    for root in [home.join(".claudy/updates"), home.join("Claudy/_old_app")] {
+    for root in [home.join(".claudy/updates"), home.join("Claudy/_old_app"), home.join("Claudy/_old_app.noindex")] {
         for app in old_copies(&root, 4) {
             if app != me {
                 let _ = Command::new(LS).arg("-u").arg(&app).output();
@@ -169,6 +221,38 @@ fn old_copies(root: &Path, depth: u8) -> Vec<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_name_follows_the_system() {
+        assert_eq!(input_name_for("27.0.1\n"), "기기 제어 및 데이터 접근");
+        assert_eq!(input_name_for("15.6"), "손쉬운 사용");
+    }
+
+    /// 시험용으로 만든 앱을 띄워 두고, 꺼졌다가 새로 켜지는지 본다. 진짜 Claude 는 건드리지 않는다
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restarts_only_that_app() {
+        use std::os::unix::fs::PermissionsExt;
+        let id = std::process::id();
+        let name = format!("ClaudyRestartTest{id}");
+        let d = std::env::temp_dir().join(format!("claudy_restart_{id}.noindex"));
+        let app = d.join(format!("{name}.app"));
+        let bin = app.join("Contents/MacOS").join(&name);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), format!("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>{name}</string><key>CFBundleIdentifier</key><string>com.claudy.test{id}</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/></dict></plist>")).unwrap();
+        std::fs::copy("/bin/sleep", &bin).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&bin).output();
+        let mut c = Command::new(&bin).arg("60").spawn().unwrap();
+        let old = c.id();
+        let t = std::thread::spawn(move || c.wait());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let r = restart_app(&["/없는 자리/Claude.app", app.to_str().unwrap()]);
+        assert!(t.join().unwrap().unwrap().code().is_none(), "TERM 으로 끝나야 한다");
+        assert!(old > 0 && r.is_ok(), "{r:?}");
+        assert!(restart_app(&["/없는 자리/Claude.app"]).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn off_restores_what_was_there() {

@@ -500,3 +500,15 @@ async fn relay_refuses_connections_over_the_limit() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(tokio_tungstenite::connect_async(url.as_str()).await.is_ok());
 }
+
+/// 휴대기기 앱은 PC 앱과 클라이언트 ID 가 다르다. 중개 서버에 함께 적은 ID 는 모두 받고, 적지 않은 ID 는 거절한다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_accepts_every_listed_client_id() {
+    let listed = net(MockOpts::default(), "desktop-client, mock-client,").await;
+    let a = device(&listed, "phone", "shin").await;
+    wait(&a.store, "연결됨", connected).await;
+    let other = net(MockOpts::default(), "desktop-client,ios-client").await;
+    let b = device(&other, "phone", "shin").await;
+    let st = wait(&b.store, "거절", |s| s.state == "연결 대기").await;
+    assert!(st.detail.contains("확인하지 못했습니다"), "{}", st.detail);
+}
