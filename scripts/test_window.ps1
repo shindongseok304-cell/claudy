@@ -24,6 +24,10 @@ public static class W {
   public static string List(uint pid) { var o = new StringBuilder(); EnumWindows((h, l) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var t = new StringBuilder(200); GetWindowText(h, t, 200); o.AppendLine(h + " visible=" + IsWindowVisible(h) + " [" + t + "] " + Rect(h)); } return true; }, IntPtr.Zero); return o.ToString(); }
   // the settings window: visible, titled "Claudy ..."
   public static IntPtr Find(uint pid) { IntPtr f = IntPtr.Zero; EnumWindows((h, l) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && IsWindowVisible(h)) { var t = new StringBuilder(200); GetWindowText(h, t, 200); if (t.ToString().StartsWith("Claudy")) { f = h; return false; } } return true; }, IntPtr.Zero); return f; }
+  [StructLayout(LayoutKind.Sequential)] public struct M { public int rx, ry, mx, my, px, py, minX, minY, maxX, maxY; }
+  [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr SendMinMax(IntPtr h, uint m, IntPtr w, ref M l);
+  // the smallest size Windows lets the user drag this window to
+  public static string MinTrack(IntPtr h) { var m = new M(); SendMinMax(h, 0x24, IntPtr.Zero, ref m); return m.minX + "," + m.minY; }
   public static string Rect(IntPtr h) { R r; GetWindowRect(h, out r); return r.L + "," + r.T + "," + (r.Rt - r.L) + "," + (r.B - r.T); }
   public static string Client(IntPtr h) { R r; GetClientRect(h, out r); return r.Rt + "," + r.B; }
   public static void Shot(IntPtr h, string p) { R r; GetWindowRect(h, out r); using (var b = new Bitmap(r.Rt - r.L, r.B - r.T)) { using (var g = Graphics.FromImage(b)) { var d = g.GetHdc(); PrintWindow(h, d, 2); g.ReleaseHdc(d); } b.Save(p); } }
@@ -47,8 +51,10 @@ if (-not ($style -band 0x10000)) { throw 'no maximize box' }
 [void][W]::SetWindowPos($h, 0, 60, 40, 940, 700, 0x14); Start-Sleep 2
 "big    $([W]::Rect($h))"; if ([W]::Rect($h) -ne '60,40,940,700') { throw 'resize' }
 [W]::Shot($h, "$out\windows-big.png")
-[void][W]::SetWindowPos($h, 0, 60, 40, 300, 200, 0x14); Start-Sleep 1
-"min    $([W]::Rect($h)) client $([W]::Client($h))"; if ([W]::Client($h) -ne '640,440') { throw 'minimum' }
+# SetWindowPos is not limited by the minimum, dragging is. The frame is outer minus client
+$o = [W]::Rect($h).Split(','); $c = [W]::Client($h).Split(',')
+$want = "$(640 + [int]$o[2] - [int]$c[0]),$(440 + [int]$o[3] - [int]$c[1])"
+"min    $([W]::MinTrack($h)) want $want"; if ([W]::MinTrack($h) -ne $want) { throw 'minimum' }
 [void][W]::SetWindowPos($h, 0, 60, 40, 900, 660, 0x14); Start-Sleep 1
 [void][W]::SendMessage($h, 0x10, 0, 0); Start-Sleep 2
 Get-Content "$env:USERPROFILE\.claudy\window.json"
