@@ -37,6 +37,7 @@ use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 use claudy_manager::api::{self, AppState, Shared};
 use claudy_manager::paths;
+use claudy_manager::update::{self, Note};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
@@ -57,6 +58,7 @@ const RUN_VALUE: &str = "Claudy";
 enum UserEvent {
     Reply { id: u64, text: String },
     BehaviorChanged,
+    Update(Note),
     Menu(MenuId),
     TrayOpen,
 }
@@ -64,6 +66,7 @@ enum UserEvent {
 /// 알림 영역 메뉴의 항목들. 선택 이벤트는 id 로 구분한다.
 struct TrayMenu {
     open: MenuItem,
+    update: MenuItem,
     stealth: CheckMenuItem,
     quit: MenuItem,
 }
@@ -120,7 +123,7 @@ fn pick(owner: isize, cmd: &str, args: &Value) -> Result<Value, String> {
 
 /// 시간이 걸릴 수 있는 명령은 스레드에서 처리한다.
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update" | "app.update_install") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open") || cmd.starts_with("app.update") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
 }
 
 fn run_command(st: &Shared, owner: isize, cmd: &str, args: &Value) -> String {
@@ -272,6 +275,7 @@ fn behavior(st: &Shared) -> (bool, bool) {
 fn tray(stealth: bool) -> Result<(TrayIcon, TrayMenu), String> {
     let items = TrayMenu {
         open: MenuItem::new("Claudy 설정 열기", true, None),
+        update: MenuItem::new("업데이트…", true, None),
         stealth: CheckMenuItem::new("잠수함 모드", true, stealth, None),
         quit: MenuItem::new("Claudy 종료", true, None),
     };
@@ -281,6 +285,7 @@ fn tray(stealth: bool) -> Result<(TrayIcon, TrayMenu), String> {
         &ver,
         &PredefinedMenuItem::separator(),
         &items.open,
+        &items.update,
         &items.stealth,
         &PredefinedMenuItem::separator(),
         &items.quit,
@@ -297,6 +302,7 @@ fn tray(stealth: bool) -> Result<(TrayIcon, TrayMenu), String> {
 }
 
 fn show(window: &Window) {
+    update::set_visible(true);
     window.set_visible(true);
     window.set_minimized(false);
     window.set_focus();
@@ -416,6 +422,13 @@ pub fn run() {
     let mut tray_icon: Option<TrayIcon> = None;
     let mut items: Option<TrayMenu> = None;
 
+    {
+        let p = proxy.clone();
+        update::spawn(st.clone(), move |n| {
+            let _ = p.send_event(UserEvent::Update(n));
+        });
+    }
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -433,12 +446,24 @@ pub fn run() {
                     show(&window);
                 }
             }
+            Event::UserEvent(UserEvent::Update(Note::Found { version, popup })) => {
+                if let Some(m) = items.as_ref() {
+                    m.update.set_text(format!("새 버전 {version} 업데이트…"));
+                }
+                let _ = webview.evaluate_script(if popup { "window.__claudy.ask()" } else { "window.__claudy.found()" });
+                if popup && !window.is_visible() {
+                    show(&window);
+                }
+            }
             Event::UserEvent(UserEvent::BehaviorChanged) => apply_behavior(&st, items.as_ref(), &window),
             Event::UserEvent(UserEvent::TrayOpen) => show(&window),
             Event::UserEvent(UserEvent::Menu(id)) => {
                 let Some(m) = items.as_ref() else { return };
                 if id == *m.open.id() {
                     show(&window);
+                } else if id == *m.update.id() {
+                    show(&window);
+                    let _ = webview.evaluate_script("window.__claudy.go('update')");
                 } else if id == *m.stealth.id() {
                     let on = m.stealth.is_checked();
                     let _ = api::dispatch(&st, "behavior.set", &json!({"stealth": on}));
@@ -463,6 +488,7 @@ pub fn run() {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if tray_icon.is_some() {
                     window.set_visible(false);
+                    update::set_visible(false);
                 } else {
                     *control_flow = ControlFlow::Exit;
                 }

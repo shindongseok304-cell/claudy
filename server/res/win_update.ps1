@@ -1,6 +1,7 @@
 # Claudy Windows 갱신기. claudy_update 도구가 Claudy\_upd 에 새 파일을 둔 뒤 이 스크립트를 따로 띄운다.
 # 순서: 서버 교체(실행 중이어도 이름 바꾸기로 교체) → 설정 앱 교체 → 터널 확인 → 실패하면 이전 설정 앱으로 되돌리고, 그래도 안 되면 비상 터널.
 # 결과는 Claudy\update.log 마지막 줄 RESULT ... 로 남긴다.
+param([switch]$Show)
 $ErrorActionPreference = 'Continue'
 $d = Join-Path $env:USERPROFILE 'Claudy'
 $u = Join-Path $d '_upd'
@@ -13,7 +14,7 @@ function StartMgr($exe) {
   $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $f = $svc.GetFolder('\')
   $td = $svc.NewTask(0); $td.Principal.LogonType = 3
   $td.Settings.ExecutionTimeLimit = 'PT0S'; $td.Settings.DisallowStartIfOnBatteries = $false; $td.Settings.StopIfGoingOnBatteries = $false
-  $a = $td.Actions.Create(0); $a.Path = $exe; $a.Arguments = '--background'
+  $a = $td.Actions.Create(0); $a.Path = $exe; if (-not $Show) { $a.Arguments = '--background' }
   $f.RegisterTaskDefinition('ClaudyManagerStart', $td, 6, $null, $null, 3) | Out-Null
   $f.GetTask('\ClaudyManagerStart').Run($null) | Out-Null
   Start-Sleep 3
@@ -31,6 +32,20 @@ function TunnelOk($since) {
   }
   return $false
 }
+function MgrOk() {
+  # 켜진 뒤 5초를 버티는지 본다
+  for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep 1
+    if (Get-Process ClaudyManager -ErrorAction SilentlyContinue) { Start-Sleep 5; return [bool](Get-Process ClaudyManager -ErrorAction SilentlyContinue) }
+  }
+  return $false
+}
+function Ext() {
+  # Claude 앱이 확장 폴더에 설치한 Claudy. 앱을 받은 곳에 따라 두 자리 가운데 하나에 있다
+  Get-ChildItem -Path (Join-Path $env:APPDATA 'Claude\Claude Extensions\*'), (Join-Path $env:LOCALAPPDATA 'Packages\Claude_*\LocalCache\Roaming\Claude\Claude Extensions\*') -Directory -ErrorAction SilentlyContinue | Where-Object {
+    (Test-Path (Join-Path $_.FullName 'server\claudy.exe')) -and ((Get-Content (Join-Path $_.FullName 'manifest.json') -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) -match '"name"\s*:\s*"claudy"')
+  } | ForEach-Object { $_.FullName }
+}
 function TunnelOn() {
   $m = Join-Path $env:USERPROFILE '.claudy\manager.toml'
   return (Test-Path $m) -and ((Get-Content $m -Raw -Encoding UTF8) -match '(?m)^tunnel_enabled\s*=\s*true')
@@ -39,9 +54,21 @@ L "갱신 시작"
 # 이 갱신기를 띄운 접속이 결과를 받고 닫힐 시간을 준다(설정 앱을 끄면 터널이 잠시 끊긴다)
 Start-Sleep 8
 New-Item -ItemType Directory -Force $old | Out-Null
-$result = 'ok'
+$result = 'ok'; $n = 0; $exts = @()
 $srv = Join-Path $u 'claudy.exe'
 if (Test-Path $srv) {
+  # 켜지지 않는 서버로는 아무것도 바꾸지 않는다
+  $v = & $srv --version 2>$null
+  if (-not $v) { L "새 서버가 실행되지 않음(종료 코드 $LASTEXITCODE) $($Error[0])"; Remove-Item -Recurse -Force $u -ErrorAction SilentlyContinue; L "RESULT fail"; exit 1 }
+  New-Item -ItemType Directory -Force (Join-Path $d 'server') | Out-Null
+  $exts = @(Ext)
+  foreach ($e in $exts) {
+    $n++; $k = Join-Path $old "ext$n"; New-Item -ItemType Directory -Force $k | Out-Null
+    Move-Item -Force (Join-Path $e 'server\claudy.exe') (Join-Path $k 'claudy.exe'); Copy-Item -Force $srv (Join-Path $e 'server\claudy.exe')
+    $m = Join-Path $u 'manifest.json'
+    if (Test-Path $m) { Copy-Item -Force (Join-Path $e 'manifest.json') (Join-Path $k 'manifest.json'); Copy-Item -Force $m (Join-Path $e 'manifest.json') }
+    L "확장 폴더의 서버 교체"
+  }
   $cur = Join-Path $d 'server\claudy.exe'
   if (Test-Path $cur) { Move-Item -Force $cur (Join-Path $old 'claudy.exe') }
   Copy-Item -Force $srv $cur
@@ -64,6 +91,26 @@ if (Test-Path $mgr) {
   $t0 = Get-Date
   StartMgr $curg
   L "설정 앱 교체 후 실행"
+  if (-not (MgrOk)) {
+    L "새 설정 앱이 켜지지 않아 이전 것으로 되돌림"
+    $result = 'rollback'
+    Get-Process ClaudyManager -ErrorAction SilentlyContinue | Stop-Process -Force
+    $prev = Join-Path $old 'ClaudyManager.exe'
+    if (Test-Path $prev) { Copy-Item -Force $prev $curg }
+    # 서버도 함께 되돌린다
+    for ($i = 1; $i -le $n; $i++) {
+      $k = Join-Path $old "ext$i"; $e = @($exts)[$i - 1]
+      foreach ($p in @(@('claudy.exe', 'server\claudy.exe'), @('manifest.json', 'manifest.json'))) {
+        $s = Join-Path $k $p[0]; $t = Join-Path $e $p[1]
+        if (Test-Path $s) { if (Test-Path $t) { Move-Item -Force $t "$s.new" }; Copy-Item -Force $s $t }
+      }
+    }
+    foreach ($p in @(@('claudy.exe', 'server\claudy.exe'), @('manifest.json', 'manifest.json'))) {
+      $s = Join-Path $old $p[0]; $t = Join-Path $d $p[1]
+      if (Test-Path $s) { if (Test-Path $t) { Move-Item -Force $t "$s.new" }; Copy-Item -Force $s $t }
+    }
+    if (Test-Path $prev) { $t0 = Get-Date; StartMgr $curg }
+  }
   if (TunnelOn) {
     if (TunnelOk $t0) { L "터널 확인됨" } else {
       L "터널 확인 실패. 이전 설정 앱으로 되돌림"

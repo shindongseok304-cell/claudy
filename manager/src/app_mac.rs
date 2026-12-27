@@ -23,6 +23,7 @@ use wry::{WebView, WebViewBuilder};
 
 use claudy_manager::api::{self, AppState, Shared};
 use claudy_manager::paths;
+use claudy_manager::update::{self, Note};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
@@ -38,18 +39,20 @@ enum UserEvent {
     Reply { id: u64, text: String },
     Pick { id: u64, cmd: String, args: Value },
     BehaviorChanged,
+    Update(Note),
     Menu(MenuId),
 }
 
 /// 메뉴 막대 메뉴의 항목들. 선택 이벤트는 id 로 구분한다.
 struct TrayMenu {
     open: MenuItem,
+    update: MenuItem,
     stealth: CheckMenuItem,
     quit: MenuItem,
 }
 
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "app.update" | "app.update_install") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
+    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open") || cmd.starts_with("app.update") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
 }
 
 fn reply_text(r: Result<Value, String>) -> String {
@@ -202,6 +205,7 @@ fn app_menu() -> Menu {
 fn tray(stealth: bool) -> (TrayIcon, TrayMenu) {
     let items = TrayMenu {
         open: MenuItem::new("Claudy 설정 열기…", true, None),
+        update: MenuItem::new("업데이트…", true, None),
         stealth: CheckMenuItem::new("잠수함 모드", true, stealth, None),
         quit: MenuItem::new("Claudy 종료", true, None),
     };
@@ -211,6 +215,7 @@ fn tray(stealth: bool) -> (TrayIcon, TrayMenu) {
         &ver,
         &PredefinedMenuItem::separator(),
         &items.open,
+        &items.update,
         &items.stealth,
         &PredefinedMenuItem::separator(),
         &items.quit,
@@ -238,6 +243,7 @@ fn center(window: &Window) {
 }
 
 fn show(window: &Window) {
+    update::set_visible(true);
     window.set_visible(true);
     window.set_minimized(false);
     window.set_focus();
@@ -355,6 +361,13 @@ pub fn run() {
     let mut items: Option<TrayMenu> = None;
     let mut menu_bar: Option<Menu> = None;
 
+    {
+        let p = proxy.clone();
+        update::spawn(st.clone(), move |n| {
+            let _ = p.send_event(UserEvent::Update(n));
+        });
+    }
+
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -378,6 +391,16 @@ pub fn run() {
                 let text = reply_text(pick(&cmd, &args));
                 let _ = webview.evaluate_script(&format!("window.__claudy_reply({id},{text})"));
             }
+            Event::UserEvent(UserEvent::Update(Note::Found { version, popup })) => {
+                if let Some(m) = items.as_ref() {
+                    m.update.set_text(format!("새 버전 {version} 업데이트…"));
+                }
+                let _ = webview.evaluate_script(if popup { "window.__claudy.ask()" } else { "window.__claudy.found()" });
+                if popup && !window.is_visible() {
+                    center(&window);
+                    show(&window);
+                }
+            }
             Event::UserEvent(UserEvent::BehaviorChanged) => {
                 apply_behavior(&st, target, items.as_ref(), &window);
             }
@@ -386,6 +409,9 @@ pub fn run() {
                 if id == *m.open.id() {
                     center(&window);
                     show(&window);
+                } else if id == *m.update.id() {
+                    show(&window);
+                    let _ = webview.evaluate_script("window.__claudy.go('update')");
                 } else if id == *m.stealth.id() {
                     let on = m.stealth.is_checked();
                     let _ = api::dispatch(&st, "behavior.set", &json!({"stealth": on}));
@@ -401,6 +427,7 @@ pub fn run() {
             Event::Reopen { .. } => show(&window),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 window.set_visible(false);
+                update::set_visible(false);
             }
             _ => {}
         }

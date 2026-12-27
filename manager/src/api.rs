@@ -479,6 +479,7 @@ fn behavior_value(b: &Behavior) -> Value {
         "tunnelVia": b.tunnel_via,
         "tunnelPort": b.tunnel_remote_port,
         "hwpGuard": b.hwp_guard,
+        "autoUpdate": b.auto_update,
     })
 }
 
@@ -539,6 +540,9 @@ fn cmd_behavior_set(st: &mut AppState, args: &Value) -> Result<Value, String> {
     if let Some(v) = args.get("hwpGuard").and_then(Value::as_bool) {
         b.hwp_guard = v;
     }
+    if let Some(v) = args.get("autoUpdate").and_then(Value::as_bool) {
+        b.auto_update = v;
+    }
     if let Some(v) = args.get("tunnelVia").and_then(Value::as_str) {
         b.tunnel_via = v.trim().to_string();
     }
@@ -560,9 +564,6 @@ fn cmd_behavior_set(st: &mut AppState, args: &Value) -> Result<Value, String> {
 fn lock(st: &Shared) -> std::sync::MutexGuard<'_, AppState> {
     st.lock().unwrap_or_else(|p| p.into_inner())
 }
-
-/// 설정 앱이 켜질 때 터미널 설정을 한 번 적용한다(Windows Terminal 프로필·macOS 프로필 파일). 화면을 막지 않게 따로 돈다
-const RELEASES_URL: &str = "https://github.com/shindongseok304-cell/claudy/releases";
 
 fn open_url(url: &str) -> Result<Value, String> {
     let mut c = if cfg!(windows) {
@@ -586,6 +587,7 @@ fn open_url(url: &str) -> Result<Value, String> {
     c.spawn().map(|_| json!({"opened": true})).map_err(|e| format!("열지 못했습니다: {e}"))
 }
 
+/// 설정 앱이 켜질 때 터미널 설정을 한 번 적용한다(Windows Terminal 프로필·macOS 프로필 파일). 화면을 막지 않게 따로 돈다
 pub fn apply_terminal_bg(st: &Shared) {
     let (dir, hosts) = {
         let s = lock(st);
@@ -667,24 +669,14 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         "logs.day" => cmd_logs_day(&lock(st), args),
         "jobs.list" => cmd_jobs_list(&lock(st)),
         "jobs.log" => cmd_jobs_log(&lock(st), args),
-        "app.update" => {
-            let raw = crate::terminal::curl(&["https://api.github.com/repos/shindongseok304-cell/claudy/releases/latest"])?;
-            let v: Value = serde_json::from_slice(&raw).map_err(|_| "릴리스 정보를 읽지 못했습니다".to_string())?;
-            let latest = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-            if latest.is_empty() {
-                return Err("릴리스 정보를 읽지 못했습니다".into());
-            }
-            let cur = crate::server_version();
-            Ok(json!({"current": cur, "latest": latest, "newer": crate::newer(&latest, cur), "url": v["html_url"].as_str().unwrap_or(RELEASES_URL)}))
+        "app.touch" => {
+            crate::update::touch();
+            Ok(Value::Null)
         }
-        "app.update_install" => {
-            let ver = arg_str(args, "version");
-            let dir = lock(st).dd.dir.clone();
-            crate::update::start(&dir, ver.trim()).map(|m| json!({"started": true, "message": m}))
-        }
+        c if c.starts_with("app.update") => crate::update::dispatch(st, c, args),
         "app.open_url" => {
             let url = arg_str(args, "url");
-            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") {
+            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") && url != "https://genealogypost.com/claudy/" {
                 return Err("열 수 없는 주소입니다".into());
             }
             open_url(&url)

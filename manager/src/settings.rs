@@ -19,6 +19,8 @@ pub struct Behavior {
     pub tunnel_local_port: u16,
     /// Windows: 한글 「접근 허용」 보안 창 자동 승인(기본 켜짐)
     pub hwp_guard: bool,
+    /// 새 판을 묻지 않고 설치한다(기본 켜짐). 끄면 설정 앱이 켜질 때 권한다
+    pub auto_update: bool,
     raw: Table,
 }
 
@@ -34,6 +36,7 @@ impl Default for Behavior {
             tunnel_remote_port: DEFAULT_TUNNEL_REMOTE,
             tunnel_local_port: 22,
             hwp_guard: true,
+            auto_update: true,
             raw: Table::new(),
         }
     }
@@ -54,6 +57,7 @@ impl Behavior {
             tunnel_remote_port: port("tunnel_remote_port", DEFAULT_TUNNEL_REMOTE),
             tunnel_local_port: port("tunnel_local_port", 22),
             hwp_guard: raw.get("hwp_guard").and_then(Value::as_bool).unwrap_or(true),
+            auto_update: raw.get("auto_update").and_then(Value::as_bool).unwrap_or(true),
             raw,
         })
     }
@@ -67,6 +71,7 @@ impl Behavior {
         t.insert("tunnel_remote_port".into(), Value::Integer(self.tunnel_remote_port as i64));
         t.insert("tunnel_local_port".into(), Value::Integer(self.tunnel_local_port as i64));
         t.insert("hwp_guard".into(), Value::Boolean(self.hwp_guard));
+        t.insert("auto_update".into(), Value::Boolean(self.auto_update));
         let body = toml::to_string(&t).map_err(|e| format!("TOML 쓰기 실패: {e}"))?;
         Ok(format!("# Claudy 설정 프로그램의 동작 설정 (manager.toml)\n{body}"))
     }
@@ -98,6 +103,8 @@ mod tests {
         let b = Behavior::parse("future = 3\nstealth_mode = true\n").unwrap();
         assert!(b.stealth_mode);
         assert!(!b.autostart);
+        assert!(b.auto_update);
+        assert!(!Behavior::parse("auto_update = false").unwrap().auto_update);
         let mut b2 = b.clone();
         b2.autostart = true;
         let back = Behavior::parse(&b2.to_text().unwrap()).unwrap();

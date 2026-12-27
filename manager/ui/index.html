@@ -67,6 +67,15 @@ aside{width:var(--side-w);flex:none;background:var(--side);border-right:1px soli
 .sg{display:flex;flex-direction:column;gap:4px;margin-bottom:16px}
 .si{height:var(--ctl);border-radius:6px;display:flex;align-items:center;gap:8px;padding:0 8px;font-size:13px;line-height:20px;text-align:left;width:100%}
 .si .nm{display:block;height:20px;line-height:20px}
+.newdot{width:8px;height:8px;border-radius:50%;background:var(--acc);margin-left:auto;flex:none}.si.on .newdot{background:#fff}
+.ver{font-variant-numeric:tabular-nums;font-weight:600}.ver.new{color:var(--acc)}
+.tag{font-size:11px;line-height:16px;padding:0 6px;border-radius:8px;background:var(--seg);color:var(--txt)}.tag.new{background:var(--acc);color:#fff}
+.urel{width:100%;text-align:left;gap:8px}.urel .t{font-weight:600;font-variant-numeric:tabular-nums}.urel .chev{margin-left:auto;transition:transform .15s}.urel.open .chev{transform:rotate(90deg)}
+.unotes{list-style:disc;padding:2px var(--pad) 12px 32px;font-size:13px;line-height:20px;user-select:text;-webkit-user-select:text}.unotes li+li{margin-top:4px}
+.lnk{color:var(--acc);font-size:12px}
+#ask{position:fixed;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;z-index:50}
+.askbox{width:440px;max-height:460px;overflow:auto;background:var(--card);border-radius:14px;padding:20px;box-shadow:0 12px 40px rgba(0,0,0,.3)}
+.askbox h2{font-size:17px;line-height:24px;margin-top:10px}.askbox .unotes{padding:12px 0 4px 18px}.askb{display:flex;gap:8px;margin-top:14px}
 .si:hover{background:rgba(128,128,128,.12)}
 .si.on,.si.on:hover{background:var(--acc);color:#fff}
 .ib20{width:var(--ico);height:var(--ico);border-radius:5px;display:flex;align-items:center;justify-content:center;color:#fff;flex:none}
@@ -382,10 +391,13 @@ window.__demo=(function(){
     },
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
-    'app.update':()=>({current:'0.1.56',latest:'0.1.57',newer:true,url:'https://github.com/shindongseok304-cell/claudy/releases/tag/v0.1.57'}),
+    'app.update':()=>cmds['app.update_state'](),
+    'app.update_state':()=>{const nw=!q.includes('latest');return Object.assign({current:'0.1.57',latest:nw?'0.1.58':'0.1.57',newer:nw,size:15297592,auto:D.beh.autoUpdate!==false&&!q.includes('manual'),busy:q.includes('busy')?['원격 화면']:[],phase:'',checked:1,error:'',installError:'',skip:false,updated:q.includes('done')?{from:'0.1.56',to:'0.1.57'}:null,
+      releases:[['0.1.58','2027-01-05',['시연용 새 버전입니다.','원격 화면을 더 빨리 엽니다.']],['0.1.57','2026-12-27',['업데이트 화면이 생겼습니다. 현재 버전과 새 버전, 버전마다 달라진 점을 보여 줍니다.','새 버전이 나오면 자동으로 업데이트합니다.']],['0.1.56','2026-12-27',['모드가 생겼습니다.']]].slice(nw?0:1).map(r=>({version:r[0],date:r[1],notes:r[2]}))},D.upd||{})},
+    'app.update_skip':()=>cmds['app.update_state'](),'app.update_seen':()=>cmds['app.update_state'](),'app.touch':()=>null,
+    'app.update_install':a=>q.includes('busy')&&!a.force?{started:false,busy:['원격 화면']}:(D.upd={phase:'install'},{started:true}),
     'app.open_url':()=>({opened:true}),
-    'app.update_install':a=>({started:true,message:'v'+a.version+' 설치를 시작했습니다. 약 10초 뒤 설정 앱이 꺼졌다가 새 판으로 다시 켜집니다'}),
-    'app.info':()=>({server:'0.1.56',version:'0.6.27',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({server:'0.1.57',version:'0.6.28',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
@@ -452,6 +464,7 @@ const P={
  modes:'<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>',
  screen:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
  files:'<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>', file:'<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>', up:'<path d="M12 19V6M6 11l6-6 6 6"/>',
+ update:'<path d="M12 4v10M7.5 10l4.5 4.5L16.5 10M5 19h14"/>',
  link:'<circle cx="7" cy="12" r="3.5"/><circle cx="17" cy="12" r="3.5"/><path d="M10.5 12h3"/>'
 };
 function ic(n,s,w){s=s||16;return '<svg viewBox="0 0 24 24" width="'+s+'" height="'+s+'" fill="none" stroke="currentColor" stroke-width="'+(w||1.75)+'" stroke-linecap="round" stroke-linejoin="round">'+P[n]+'</svg>'}
@@ -463,7 +476,7 @@ const CATS=[
  null,
  ['ssh','원격 실행(SSH)','#3E98A6'],['auth','인증','#C9893F'],['security','보안','#C65D6F'],['terminal','터미널','#3A3A3F'],
  null,
- ['logs','실행 기록','#6B7B92'],['jobs','백그라운드 작업','#4E9A68'],['behavior','동작','#8A8D93']
+ ['logs','실행 기록','#6B7B92'],['jobs','백그라운드 작업','#4E9A68'],['behavior','동작','#8A8D93'],['update','업데이트','#3B8F5A']
 ];
 const TITLES={};CATS.forEach(c=>{if(c)TITLES[c[0]]=c[1]});
 
@@ -588,13 +601,13 @@ const PAGES={
   return termMain();
  },
  link(){return linkPage()},
+ update(){return updPage()},
  modes(){return S.mv==='files'?filesPage():modesPage()},
  behavior(){
   return (MAC?grp('',card(row('잠수함 모드','Dock과 앱 전환기에서 숨기고 메뉴 막대 아이콘만 남깁니다',tg('stealth',S.beh.stealth))+row('로그인 시 실행','메뉴 막대에서 조용히 시작합니다',tg('autostart',S.beh.autostart))),'창을 닫아도 메뉴 막대에 남습니다. 종료는 메뉴 막대 아이콘에서 합니다')
    :grp('',card(row('잠수함 모드','작업 표시줄에서 숨기고 알림 영역 아이콘만 남깁니다',tg('stealth',S.beh.stealth))+row(LINUX?'로그인 시 실행':'Windows 시작 시 실행','알림 영역에서 조용히 시작합니다',tg('autostart',S.beh.autostart))),LINUX?'창을 닫아도 알림 영역에 남습니다. 종료는 알림 영역 아이콘 메뉴에서 합니다':'창을 닫아도 알림 영역에 남습니다. 종료는 알림 영역 아이콘의 오른쪽 단추 메뉴에서 합니다'))+
    tunnelCard()+
    autoCard()+
-   updCard()+
    grp('',card('<div class="row"><div class="lbl"><div class="t" style="color:var(--sub)">버전 '+esc(S.info.version)+(S.info.server?' · 서버 '+esc(S.info.server):'')+'</div>'+(S.info.dataDir?'<div class="d mono" title="'+esc(S.info.dataDir)+'">'+esc(S.info.dataDir)+'</div>':'')+'</div></div>'));
  }
 };
@@ -1097,15 +1110,15 @@ function renderSide(){
   CATS.forEach(c=>{
     if(c===null){h+='</div>';open=false;return}
     if(!open){h+='<div class="sg">';open=true}
-    h+='<button class="si'+(S.tab===c[0]?' on':'')+'" data-a="tab" data-t="'+c[0]+'"><span class="ib20" style="background:'+c[2]+'">'+ic(c[0],12)+'</span><span class="nm">'+c[1]+'</span></button>';
+    h+='<button class="si'+(S.tab===c[0]?' on':'')+'" data-a="tab" data-t="'+c[0]+'"><span class="ib20" style="background:'+c[2]+'">'+ic(c[0],12)+'</span><span class="nm">'+c[1]+'</span>'+(c[0]==='update'&&S.upd&&S.upd.newer?'<i class="newdot" role="img" aria-label="새 버전 있음"></i>':'')+'</button>';
   });
   if(open)h+='</div>';
   $('#side').innerHTML=h;
 }
 function statText(){
   const r=S.status.running;
-  const u=S.upd&&S.upd.r&&S.upd.r.newer?' · <span style="color:var(--acc)">새 판 '+esc(S.upd.r.latest)+'</span>':'';
-  return '<i class="dot '+(r?'ok':'idle')+'"></i><span>'+(r?'실행 중':'꺼짐')+(u||' · '+S.hosts.length+'개 호스트')+'</span>';
+  const u=S.upd&&S.upd.newer?'<span style="color:var(--acc)">새 버전 '+esc(S.upd.latest)+'</span>':'';
+  return '<i class="dot '+(r?'ok':'idle')+'"></i><span>'+(u||(r?'실행 중':'꺼짐')+' · '+S.hosts.length+'개 호스트')+'</span>';
 }
 function renderHdr(){
   if(S.tab==='terminal'&&S.tv&&S.tv!=='main'){
@@ -1139,20 +1152,58 @@ function paintErrors(){
     el.textContent=m||'';el.classList.toggle('show',!!m);
   });
 }
-function updCard(){
-  const U=S.upd||{};let right,desc='';
-  if(U.busy)right='<span class="sub">확인 중…</span>';
-  else if(U.installing)right='<span class="sub">설치 중…</span>';
-  else if(U.done){desc=esc(U.done);right=''}
-  else if(U.r&&U.r.newer){desc=(U.ierr?esc(U.ierr)+' · ':'')+'지금 '+esc(U.r.current)+' · 설치 뒤 Claude 앱을 다시 켜면 서버가 바뀝니다';right=(LINUX?'':'<button class="btn pri" data-a="updinst">설치</button> ')+'<button class="btn '+(LINUX?'pri':'sec')+'" data-a="updopen">'+(LINUX?'내려받기':'릴리스 보기')+'</button>'}
-  else if(U.r){desc='지금 '+esc(U.r.current)+'이 최신 판입니다';right='<button class="btn sec" data-a="updchk">다시 확인</button>'}
-  else{desc=U.err?esc(U.err):'공개 저장소의 최신 판과 비교합니다';right='<button class="btn sec" data-a="updchk">확인</button>'}
-  return grp('',card(row(U.r&&U.r.newer?'새 판 '+esc(U.r.latest)+' 이 있습니다':'새 판 확인',desc,right)));
+/* ── 업데이트 ── 새 판 확인과 자동 설치는 update.rs 가 한다. 여기서는 보여 주고 단추를 받는다 */
+function updMB(n){return n?(n/1048576).toFixed(1)+' MB':''}
+function updBusy(U){return U.busy&&U.busy.length?U.busy.map(esc).join(', ')+' 사용 중입니다':''}
+function updPage(){
+  const U=S.upd;if(!U)return grp('',card(emptyBox('확인 중…')));
+  let desc,right='';
+  if(U.phase){desc=U.phase==='download'?'설치 파일을 받아 확인하고 있습니다':'설치하고 있습니다. 설정 앱이 꺼졌다가 새 버전으로 다시 켜집니다';right='<span class="sub">'+(U.phase==='download'?'받는 중…':'설치 중…')+'</span>'}
+  else if(U.newer){
+    desc=S.updForce?updBusy(U)+'. 지금 업데이트하면 끊깁니다':updBusy(U)?updBusy(U)+(U.auto?'. 끝나면 자동으로 업데이트합니다':''):U.auto?'잠시 뒤 자동으로 업데이트합니다':updMB(U.size);
+    right=S.updForce?btn('ghost','취소','updno')+btn('del','끊고 업데이트','updforce'):btn('pri','지금 업데이트','updinst')}
+  else{desc=U.error?'확인하지 못했습니다. '+esc(U.error):U.checked?'최신 버전입니다':'아직 확인하지 않았습니다';right=S.updChk?'<span class="sub">확인 중…</span>':btn('sec','다시 확인','updchk')}
+  const done=U.updated&&U.updated.to?'<div class="msg okc">'+esc(U.updated.from||'')+' 버전에서 '+esc(U.updated.to)+' 버전으로 업데이트했습니다. Claude 앱을 다시 켜면 서버도 새 버전으로 바뀝니다</div>':'';
+  let h=grp('',card(row('현재 버전','설정 앱 '+esc(S.info.version||''),'<span class="ver">'+esc(U.current)+'</span>')+
+     row(U.newer?'새 버전 <span class="ver new">'+esc(U.latest)+'</span>':'새 버전',desc,right))+(U.installError?'<div class="msg">'+esc(U.installError)+'</div>':'')+done);
+  h+=grp('',card(row('자동 업데이트',U.auto?'쓰지 않는 동안 새 버전을 설치합니다':'설정 앱을 켤 때 새 버전을 알려 드립니다',tg('autoUpdate',U.auto))),'원격 화면, 터널, 기기 연결, 파일 전송을 쓰는 동안에는 자동으로 업데이트하지 않습니다');
+  const L=U.releases||[];
+  h+=grp('버전별 달라진 점',card(L.map((x,i)=>{
+    const open=S.updOpen&&x.version in S.updOpen?S.updOpen[x.version]:i===0||x.version===U.current;
+    const tag=x.version===U.current?'<span class="tag">현재</span>':U.newer&&x.version===U.latest?'<span class="tag new">새 버전</span>':'';
+    return '<button class="row click urel'+(open?' open':'')+'" data-a="updrel" data-v="'+esc(x.version)+'" data-o="'+(open?1:0)+'" aria-expanded="'+open+'"><span class="t">'+esc(x.version)+'</span>'+tag+'<span class="sub">'+koDate(x.date)+'</span><span class="chev">'+ic('chev',16)+'</span></button>'+
+      (open?'<ul class="unotes">'+x.notes.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'')}).join('')||emptyBox('기록이 없습니다')),
+    '<button class="lnk" data-a="updopen">genealogypost에서 보기</button>');
+  return h;
 }
-async function updCheck(){
-  S.upd={busy:true};if(S.tab==='behavior')render(true);
-  try{S.upd={r:await call('app.update')}}catch(e){S.upd={err:'확인하지 못했습니다: '+String(e.message||e)}}
-  if(S.tab==='behavior')render(true);const e=$('#sstat');if(e)e.innerHTML=statText();
+function updAsk(){
+  const U=S.upd;if(!U||!U.newer||U.phase||$('#ask'))return;
+  const x=(U.releases||[]).find(r=>r.version===U.latest);
+  const d=document.createElement('div');d.id='ask';
+  d.innerHTML='<div class="askbox" role="dialog" aria-modal="true" aria-labelledby="askt">'+appIcon(40)+'<h2 id="askt">새 버전 '+esc(U.latest)+'</h2><p class="sub">현재 버전 '+esc(U.current)+(U.size?' · '+updMB(U.size):'')+'</p>'+
+    (x?'<ul class="unotes">'+x.notes.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'')+
+    '<div class="askb">'+btn('ghost','이 버전 건너뛰기','askskip')+'<span style="flex:1"></span>'+btn('sec','나중에','asklater')+btn('pri','업데이트','askgo')+'</div></div>';
+  document.body.appendChild(d);d.querySelector('[data-a="askgo"]').focus();
+}
+function askClose(){const d=$('#ask');if(d)d.remove()}
+function updSet(U){
+  const a=JSON.stringify(S.upd),b=JSON.stringify(U);S.upd=U;
+  if(!U.busy||!U.busy.length)S.updForce=false;
+  if(a===b)return;
+  if(S.tab==='update')render(true);else renderSide();
+}
+async function updCheck(net){
+  if(net){S.updChk=true;if(S.tab==='update')render(true)}
+  try{const U=await call(net?'app.update':'app.update_state');S.updChk=false;updSet(U)}catch(e){S.updChk=false}
+  if(net&&S.tab==='update')render(true);
+}
+async function updInstall(force){
+  const U=S.upd;S.updForce=false;U.installError='';U.phase='download';render(true);
+  const wait=setInterval(()=>updCheck(false),1500);
+  let r;try{r=await call('app.update_install',{version:U.latest,force:!!force})}catch(e){}
+  clearInterval(wait);await updCheck(false);
+  if(r&&!r.started&&r.busy){S.upd.busy=r.busy;S.updForce=true}
+  if(S.tab==='update')render(true);
 }
 function status(){return call('app.status').then(s=>{S.status=s;const e=$('#sstat');if(e)e.innerHTML=statText()}).catch(()=>{})}
 
@@ -1223,6 +1274,7 @@ async function enter(tab){
     else if(tab==='security'){const g=await call('security.get');S.sec=g;if(S.tab==='security')render(true)}
     else if(tab==='modes')remPoll();
     else if(tab==='terminal'){S.tv='main';S.term=await call('terminal.get');if(S.tab==='terminal')render(true)}
+    else if(tab==='update'){await updCheck(false);if(S.upd&&S.upd.updated)call('app.update_seen').catch(()=>{})}
     else if(tab==='link'){await loadLink()}
     else if(tab==='behavior'){S.beh=await call('behavior.get');await loadTunnel();if(S.tab==='behavior')render(true)}
   }catch(e){}
@@ -1347,6 +1399,7 @@ document.addEventListener('click',async e=>{
      else if(k==='autoKey'){const s=selHost(true);if(!s.h)break;const r=await call('hosts.save',{original:s.h.name,host:{accept_new_host_key:!s.h.accept_new_host_key}});if(r.saved){S.hosts=r.hosts;render(true);flash()}}
      else if(k==='remOn')await remSet({on:!(S.rem&&S.rem.on)});
      else if(k==='remView')await remSet({viewOnly:!(S.rem&&S.rem.viewOnly)});
+     else if(k==='autoUpdate'){S.upd.auto=!S.upd.auto;render(true);S.beh=await call('behavior.set',{autoUpdate:S.upd.auto});flash()}
      else if(k==='hwpGuard'){const v=!(S.auto&&S.auto.hwpGuard);S.auto.hwpGuard=v;render(true);S.beh=await call('behavior.set',{hwpGuard:v});await loadTunnel();flash()}
      else{const v=!S.beh[k];S.beh[k]=v;render(true);const o={};o[k]=v;S.beh=await call('behavior.set',o);render(true);flash()}
      break}
@@ -1359,11 +1412,15 @@ document.addEventListener('click',async e=>{
      break}
    case 'rxdel':{const L=S.sec.list.slice();L.splice(i,1);await secSave(L);break}
    case 'rxadd':S.secAdding=true;S.secErr='';render(true);break;
-   case 'updchk':updCheck();break;
-   case 'updinst':{const U=S.upd;U.installing=true;U.ierr='';render(true);
-     try{const r=await call('app.update_install',{version:U.r.latest});U.done=r.message}catch(err){U.ierr='설치하지 못했습니다: '+String(err.message||err)}
-     U.installing=false;if(S.tab==='behavior')render(true);break}
-   case 'updopen':call('app.open_url',{url:S.upd.r.url}).catch(()=>{});break;
+   case 'updchk':updCheck(true);break;
+   case 'updinst':updInstall(false);break;
+   case 'updforce':updInstall(true);break;
+   case 'updno':S.updForce=false;render(true);break;
+   case 'updrel':S.updOpen=S.updOpen||{};S.updOpen[el.dataset.v]=el.dataset.o!=='1';render(true);break;
+   case 'updopen':call('app.open_url',{url:'https://genealogypost.com/claudy/'}).catch(()=>{});break;
+   case 'asklater':askClose();break;
+   case 'askskip':askClose();call('app.update_skip',{version:S.upd.latest}).then(updSet).catch(()=>{});break;
+   case 'askgo':askClose();await enter('update');updInstall(false);break;
    case 'rxreset':{S.secAdding=false;S.secErr='';const r=await call('security.reset');S.sec=r.security;render(true);flash();break}
    case 'dprev':{const d=S.logs.date;S.logs.date=new Date(d.getFullYear(),d.getMonth(),d.getDate()-1);S.logs.sel=0;render();await loadLogs();break}
    case 'dnext':{if(ymd(S.logs.date)<ymd(today())){const d=S.logs.date;S.logs.date=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1);S.logs.sel=0;render();await loadLogs()}break}
@@ -1416,6 +1473,7 @@ document.addEventListener('focusout',e=>{
   if(t.id==='rxnew'&&S.secAdding){setTimeout(()=>{if(S.secAdding&&!document.activeElement.matches('#rxnew')){S.secAdding=false;S.secErr='';render(true)}},120)}
 });
 document.addEventListener('keydown',async e=>{
+  if($('#ask')){if(e.key==='Escape')askClose();else if(e.key==='Tab'){const b=[...document.querySelectorAll('#ask button')],i=b.indexOf(document.activeElement);e.preventDefault();b[(i+(e.shiftKey?b.length-1:1))%b.length].focus()}return}
   if(e.target.dataset&&e.target.dataset.fp&&e.key==='Enter'){fsLoad(e.target.dataset.fp,e.target.value.trim());return}
   if(e.target.id==='fnewname'){
     if(e.key==='Escape'){FS.nf=null;fsPaint()}
@@ -1446,10 +1504,12 @@ window.addEventListener('focus',async()=>{
     await status();
   }catch(e){S.error=String(e.message||e)}
   S.loaded=true;render();
-  setTimeout(()=>{updCheck().catch(()=>{})},3000);
-  setInterval(()=>{status();if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='link'&&!S.lkBusy&&!(document.activeElement&&document.activeElement.tagName==='INPUT'))loadLink()},4000);
+  setTimeout(async()=>{await updCheck(true);const U=S.upd;if(U&&U.newer&&!U.auto&&!U.skip)updAsk()},1500);
+  let tk=0;const touch=()=>{const n=Date.now();if(n-tk>10000){tk=n;call('app.touch').catch(()=>{})}};
+  document.addEventListener('pointerdown',touch,true);document.addEventListener('keydown',touch,true);
+  setInterval(()=>{status();if(S.tab==='update'&&!document.hidden)updCheck(false);if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='link'&&!S.lkBusy&&!(document.activeElement&&document.activeElement.tagName==='INPUT'))loadLink()},4000);
 })();
-window.__claudy={S:S,render:render,go:t=>enter(t)};
+window.__claudy={S:S,render:render,go:t=>enter(t),found:()=>updCheck(false),ask:async()=>{await updCheck(false);updAsk()}};
 })();
 </script>
 </body>
