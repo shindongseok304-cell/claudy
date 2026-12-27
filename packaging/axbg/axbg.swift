@@ -271,6 +271,7 @@ func runOp(_ op: [String: Any]) throws -> [String: Any] {
     let name = (op["op"] as? String) ?? ""
     if name == "front" { return snapshot() }
     if name == "trusted" { return ["trusted": AXIsProcessTrusted(), "version": VERSION] }
+    if name == "access" { return ["input": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess(), "version": VERSION] }
     if name == "sleep" { usleep(UInt32(((op["sec"] as? Double) ?? 1.0) * 1_000_000)); return [:] }
     guard let appId = op["app"] as? String else { throw Fail(msg: "app 이 없음") }
     let app = try findApp(appId)

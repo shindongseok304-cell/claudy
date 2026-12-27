@@ -1276,6 +1276,44 @@ fn axbg_path() -> Option<std::path::PathBuf> {
     cands.into_iter().find(|p| p.is_file())
 }
 
+/// 설정 앱이 물으면(server_access.ask 가 새로 바뀌면) 이 서버가 받은 Mac 권한을 server_access.json 에 적는다.
+/// 권한은 서버를 띄운 앱(Claude)을 따라가므로 설정 앱이 대신 알 수 없다. 읽기만 하며 권한 창은 띄우지 않는다
+#[cfg(target_os = "macos")]
+async fn report_access() {
+    let dir = util::base_dir();
+    let mut done = std::time::SystemTime::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let Ok(asked) = std::fs::metadata(dir.join("server_access.ask")).and_then(|m| m.modified()) else { continue };
+        if asked <= done {
+            continue;
+        }
+        done = asked;
+        let Some(bin) = axbg_path() else { continue };
+        let Ok(out) = tokio::process::Command::new(bin).args([r#"[{"op":"access"}]"#]).stdin(std::process::Stdio::null()).output().await else { continue };
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let v: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
+        let find = |k: &str| access_flag(&v, k);
+        // 전체 디스크 접근 권한이 없으면 이 파일은 열리지 않는다(내용은 읽지 않는다)
+        let files = std::fs::File::open("/Library/Preferences/com.apple.TimeMachine.plist").map(|_| true).or_else(|e| if e.kind() == std::io::ErrorKind::PermissionDenied { Ok(false) } else { Err(e) }).ok();
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let tmp = dir.join(format!("server_access.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, json!({"at": at, "files": files, "input": find("input"), "screen": find("screen")}).to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, dir.join("server_access.json"));
+        }
+    }
+}
+
+/// axbg 결과 어디에 있든 그 이름의 참·거짓 값을 찾는다
+#[cfg(any(target_os = "macos", test))]
+fn access_flag(v: &Value, k: &str) -> Option<bool> {
+    match v {
+        Value::Object(o) => o.get(k).and_then(Value::as_bool).or_else(|| o.values().find_map(|x| access_flag(x, k))),
+        Value::Array(a) => a.iter().find_map(|x| access_flag(x, k)),
+        _ => None,
+    }
+}
+
 /// ops 를 배열로 풀고 허용 동작만 있는지 본다
 fn mac_ui_ops(ops: &Value, read_only: bool) -> Result<Vec<Value>, String> {
     let arr = match ops {
@@ -2125,6 +2163,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // 14일 지난 백그라운드 작업 파일을 지운다
     jobs::cleanup_old(&util::base_dir(), std::time::SystemTime::now(), Duration::from_secs(14 * 86400));
+    #[cfg(target_os = "macos")]
+    tokio::spawn(report_access());
     let claudy = Claudy::new();
     let service = claudy.serve(stdio()).await?;
     service.waiting().await?;

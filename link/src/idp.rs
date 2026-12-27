@@ -52,13 +52,19 @@ pub struct Verifier {
     pub provider: String,
     pub jwks_url: String,
     pub issuers: Vec<String>,
-    pub audience: String,
+    /// 받아 줄 클라이언트 ID. PC 앱과 휴대기기 앱의 ID 가 다르면 여럿이다
+    pub audience: Vec<String>,
     cache: Mutex<Option<(Instant, JwkSet)>>,
+}
+
+/// 쉼표로 나눈 클라이언트 ID 목록
+fn ids(v: &str) -> Vec<String> {
+    v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
 
 impl Verifier {
     pub fn new(jwks_url: &str, issuers: &[String], audience: &str) -> Verifier {
-        Verifier { provider: "google".into(), jwks_url: jwks_url.into(), issuers: issuers.to_vec(), audience: audience.into(), cache: Mutex::new(None) }
+        Verifier { provider: "google".into(), jwks_url: jwks_url.into(), issuers: issuers.to_vec(), audience: ids(audience), cache: Mutex::new(None) }
     }
 
     pub fn google(client_id: &str) -> Verifier {
@@ -107,7 +113,7 @@ impl Verifier {
         let kid = header.kid.clone().ok_or("토큰에 키 번호가 없습니다")?;
         let key = self.key_for(&kid)?;
         let mut v = Validation::new(header.alg);
-        v.set_audience(&[&self.audience]);
+        v.set_audience(&self.audience);
         v.set_issuer(&self.issuers);
         v.set_required_spec_claims(&["exp", "aud", "iss", "sub"]);
         let data = jsonwebtoken::decode::<Claims>(token, &key, &v).map_err(|e| format!("로그인 토큰을 확인하지 못했습니다: {e}"))?;

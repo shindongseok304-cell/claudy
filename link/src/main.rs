@@ -21,6 +21,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
   service <이름> <포트|off> 받을 때 내줄 서비스(ssh, rdp, desk)
+  prepare                  쓸 수 있는 로그인 서비스를 확인한다
   set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
   set-client-secret [naver] 구글(또는 네이버) 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
   reset-device              기기 키를 새로 만든다(등록 해제된 뒤 다시 등록)
@@ -162,6 +163,21 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             } else {
                 print_status(&st);
             }
+            Ok(())
+        }
+        // 로그인 앱의 클라이언트 ID 를 받아 두고, 어느 로그인을 쓸 수 있는지 알려 준다
+        "prepare" => {
+            let url = std::env::var("CLAUDY_LOGIN_URL").unwrap_or_else(|_| store::LOGIN_URL.into());
+            let got = tokio::task::spawn_blocking(move || oauth::fetch_ids(&url)).await.map_err(|e| e.to_string())?;
+            let mut s = store.settings();
+            if let Ok((g, n)) = &got {
+                if (&s.found_google, &s.found_naver) != (g, n) {
+                    s.found_google = g.clone();
+                    s.found_naver = n.clone();
+                    store.save_settings(&s)?;
+                }
+            }
+            println!("{}", serde_json::json!({"google": !s.client_of("google").is_empty() && store.client_secret("google").is_some(), "naver": !s.client_of("naver").is_empty(), "error": got.err().unwrap_or_default()}));
             Ok(())
         }
         "approve" => {

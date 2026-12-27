@@ -21,6 +21,10 @@ pub struct Behavior {
     pub hwp_guard: bool,
     /// 새 판을 묻지 않고 설치한다(기본 켜짐). 끄면 설정 앱이 켜질 때 권한다
     pub auto_update: bool,
+    /// 관리자 모드(기본 꺼짐). 설정 화면에서만 켠다
+    pub admin_mode: bool,
+    /// 관리자 모드를 켜기 전의 값 [autostart, auto_update, hwp_guard]
+    pub admin_prev: Option<[bool; 3]>,
     raw: Table,
 }
 
@@ -37,6 +41,8 @@ impl Default for Behavior {
             tunnel_local_port: 22,
             hwp_guard: true,
             auto_update: true,
+            admin_mode: false,
+            admin_prev: None,
             raw: Table::new(),
         }
     }
@@ -58,6 +64,8 @@ impl Behavior {
             tunnel_local_port: port("tunnel_local_port", 22),
             hwp_guard: raw.get("hwp_guard").and_then(Value::as_bool).unwrap_or(true),
             auto_update: raw.get("auto_update").and_then(Value::as_bool).unwrap_or(true),
+            admin_mode: b("admin_mode"),
+            admin_prev: raw.get("admin_prev").and_then(Value::as_array).and_then(|a| a.iter().filter_map(Value::as_bool).collect::<Vec<_>>().try_into().ok()),
             raw,
         })
     }
@@ -72,6 +80,11 @@ impl Behavior {
         t.insert("tunnel_local_port".into(), Value::Integer(self.tunnel_local_port as i64));
         t.insert("hwp_guard".into(), Value::Boolean(self.hwp_guard));
         t.insert("auto_update".into(), Value::Boolean(self.auto_update));
+        t.insert("admin_mode".into(), Value::Boolean(self.admin_mode));
+        match self.admin_prev {
+            Some(p) => t.insert("admin_prev".into(), Value::Array(p.map(Value::Boolean).to_vec())),
+            None => t.remove("admin_prev"),
+        };
         let body = toml::to_string(&t).map_err(|e| format!("TOML 쓰기 실패: {e}"))?;
         Ok(format!("# Claudy 설정 프로그램의 동작 설정 (manager.toml)\n{body}"))
     }

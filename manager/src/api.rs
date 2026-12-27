@@ -480,6 +480,7 @@ fn behavior_value(b: &Behavior) -> Value {
         "tunnelPort": b.tunnel_remote_port,
         "hwpGuard": b.hwp_guard,
         "autoUpdate": b.auto_update,
+        "adminMode": b.admin_mode,
     })
 }
 
@@ -543,6 +544,12 @@ fn cmd_behavior_set(st: &mut AppState, args: &Value) -> Result<Value, String> {
     if let Some(v) = args.get("autoUpdate").and_then(Value::as_bool) {
         b.auto_update = v;
     }
+    let admin_was = b.admin_mode;
+    match args.get("adminMode").and_then(Value::as_bool) {
+        Some(true) => crate::admin::turn_on(&mut b),
+        Some(false) => crate::admin::turn_off(&mut b),
+        None => {}
+    }
     if let Some(v) = args.get("tunnelVia").and_then(Value::as_str) {
         b.tunnel_via = v.trim().to_string();
     }
@@ -554,6 +561,9 @@ fn cmd_behavior_set(st: &mut AppState, args: &Value) -> Result<Value, String> {
         b.tunnel_remote_port = p as u16;
     }
     settings::save(&st.manager_file(), &b)?;
+    if b.admin_mode != admin_was {
+        crate::admin::log(&st.dd.dir, if b.admin_mode { "관리자 모드를 켰습니다" } else { "관리자 모드를 껐습니다" });
+    }
     #[cfg(windows)]
     crate::hwpguard::set_enabled(b.hwp_guard);
     st.behavior = b;
@@ -696,6 +706,17 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             Ok(json!({"running": sys::server_running(), "hosts": hosts}))
         }
         "behavior.get" => Ok(behavior_value(&lock(st).behavior)),
+        "admin.status" => {
+            let (dir, b) = {
+                let s = lock(st);
+                (s.dd.dir.clone(), s.behavior.clone())
+            };
+            Ok(crate::admin::value(&dir, &b))
+        }
+        "admin.open" => {
+            crate::admin::open(&arg_str(args, "id"))?;
+            Ok(Value::Null)
+        }
         "tunnel.status" => Ok(tunnel_value(&lock(st))),
         "automation.status" => Ok(automation_value(&lock(st))),
         "isolation.close_all" => {
