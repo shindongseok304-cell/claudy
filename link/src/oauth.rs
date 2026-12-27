@@ -114,7 +114,7 @@ fn nonce_of(id_token: &str) -> Option<String> {
 /// 브라우저 로그인을 한다. open 은 주소를 기본 브라우저로 여는 함수다. 5분 안에 끝나지 않으면 그만둔다
 pub async fn login(p: &Provider, hint: &str, open: impl FnOnce(&str)) -> Result<Tokens, String> {
     if p.client_id.is_empty() {
-        return Err(format!("{} 클라이언트 ID 가 설정되지 않았습니다. 「연결 설정」 에 먼저 적어 주세요", crate::store::provider_label(p.kind)));
+        return Err(format!("{} 클라이언트 ID 가 설정되지 않았습니다. 로그인 앱 등록이 끝나면 쓸 수 있습니다", crate::store::provider_label(p.kind)));
     }
     util::require_tls(&p.auth_url, "로그인")?;
     let want = if p.kind == "naver" { crate::store::NAVER_CALLBACK_PORT } else { 0 };
@@ -167,6 +167,24 @@ pub async fn login(p: &Provider, hint: &str, open: impl FnOnce(&str)) -> Result<
         return Err("이번 로그인의 응답이 아닙니다. 다시 시도하세요".into());
     }
     Ok(t)
+}
+
+/// 클라이언트 ID 로 쓸 수 있는 글자만 받는다. 잘못 적힌 목록이 로그인 주소에 섞이지 않게 한다
+fn clean_id(v: &serde_json::Value) -> String {
+    let s = v.as_str().unwrap_or("").trim();
+    let ok = s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if ok { s.to_string() } else { String::new() }
+}
+
+/// 홈페이지에 적힌 클라이언트 ID 를 받는다(블로킹). (구글, 네이버)
+pub fn fetch_ids(url: &str) -> Result<(String, String), String> {
+    util::require_tls(url, "로그인 설정")?;
+    let mut r = crate::idp::http(url).get(url).call().map_err(|e| format!("로그인 설정을 받지 못했습니다: {e}"))?;
+    if r.status().as_u16() != 200 {
+        return Err(format!("로그인 설정을 받지 못했습니다(HTTP {})", r.status().as_u16()));
+    }
+    let v: serde_json::Value = r.body_mut().read_json().map_err(|e| format!("로그인 설정을 읽지 못했습니다: {e}"))?;
+    Ok((clean_id(&v["google"]), clean_id(&v["naver"])))
 }
 
 /// 기본 브라우저로 주소를 연다

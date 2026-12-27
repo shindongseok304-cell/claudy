@@ -73,6 +73,9 @@ jobs:
           Stop-Process -Id $h.Id -Force
           $o
           if ($o -notmatch '\d{3,}x\d{3,}') { throw "no screen" }
+      - name: 한글 입력, 클립보드, 파일
+        shell: powershell
+        run: scripts\test_win_input.ps1
   # genealogypost 의 중개 서버에 올리는 실행 파일. arm64 실행기는 공개 저장소에서 무료다
   relay-arm64:
     if: ${{ !github.event.repository.private }}

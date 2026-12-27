@@ -153,6 +153,11 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
             agent.apply(data);
             Ok(status(data))
         }
+        // 쓸 수 있는 로그인 서비스. 로그인 앱 등록이 끝나면 새 판 없이도 여기서 켜진다
+        "link.prepare" => {
+            let t = cli(&["prepare"], None)?;
+            serde_json::from_str(t.trim()).map_err(|e| e.to_string())
+        }
         "link.login" => {
             let provider = arg(args, "provider");
             if !matches!(provider.as_str(), "google" | "naver") {

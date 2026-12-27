@@ -65,6 +65,7 @@ aside{width:var(--side-w);flex:none;background:var(--side);border-right:1px soli
 .prog .n{font-size:14px;font-weight:600;line-height:16px}
 .prog .s{font-size:12px;color:var(--sub);line-height:16px}
 .sg{display:flex;flex-direction:column;gap:4px;margin-bottom:16px}
+.admb{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;font-size:12px;color:var(--sub)}
 .si{height:var(--ctl);border-radius:6px;display:flex;align-items:center;gap:8px;padding:0 8px;font-size:13px;line-height:20px;text-align:left;width:100%}
 .si .nm{display:block;height:20px;line-height:20px}
 .newdot{width:8px;height:8px;border-radius:50%;background:var(--acc);margin-left:auto;flex:none}.si.on .newdot{background:#fff}
@@ -309,6 +310,7 @@ input,.logbox,.cmd,.rowerr,.note{user-select:text;-webkit-user-select:text}
 <script>
 /* 브라우저 단독 시험용 내장 예시 데이터. window.ipc 가 없을 때만 쓰인다. */
 window.__demo=(function(){
+  const q=window.location.search;
   const D={
     rem:{permits:q.includes('mac')?{screen:false,input:true}:null,blocked:null,viewer:true,on:false,viewOnly:false,password:false,running:false,session:false,error:'',open:[]},
     term:{default:'Campbell',hosts:{'winpc':'Dracula'},custom:[],hostOpts:{},applied:'Windows Terminal',apply:'호스트마다 프로필을 만들어 둡니다'},
@@ -337,7 +339,6 @@ window.__demo=(function(){
       {id:'0127d0a5b7',host:'rocky',kind:'command',started:'11-06 09:31:44',state:'stop',label:'중단',code:130,log:'[09:31:44] 시작  sudo dnf -y update\n[09:31:52] 메타데이터 갱신\n[09:33:05] 사용자가 작업을 중단했습니다\n[09:33:05] 종료 코드 130'}
     ],
   };
-  const q=window.location.search;
   if(q.includes('empty')){D.logs=[];D.jobs=[]}
   if(q.includes('error')){D.error='TOML 해석 실패: expected `=` at line 3'}
   const clone=x=>JSON.parse(JSON.stringify(x));
@@ -392,14 +393,17 @@ window.__demo=(function(){
     'jobs.list':()=>({rows:D.jobs.map(j=>({id:j.id,host:j.host,kind:j.kind,started:j.started,state:j.state,label:j.label,code:j.code}))}),
     'jobs.log':a=>({text:(D.jobs.find(j=>j.id===a.id)||{log:''}).log}),
     'app.update':()=>cmds['app.update_state'](),
-    'app.update_state':()=>{const nw=!q.includes('latest');return Object.assign({current:'0.1.57',latest:nw?'0.1.58':'0.1.57',newer:nw,size:15297592,auto:D.beh.autoUpdate!==false&&!q.includes('manual'),busy:q.includes('busy')?['원격 화면']:[],phase:'',checked:1,error:'',installError:'',skip:false,updated:q.includes('done')?{from:'0.1.56',to:'0.1.57'}:null,
-      releases:[['0.1.58','2027-01-05',['시연용 새 버전입니다.','원격 화면을 더 빨리 엽니다.']],['0.1.57','2026-12-27',['업데이트 화면이 생겼습니다. 현재 버전과 새 버전, 버전마다 달라진 점을 보여 줍니다.','새 버전이 나오면 자동으로 업데이트합니다.']],['0.1.56','2026-12-27',['모드가 생겼습니다.']]].slice(nw?0:1).map(r=>({version:r[0],date:r[1],notes:r[2]}))},D.upd||{})},
+    'app.update_state':()=>{const nw=!q.includes('latest');return Object.assign({current:'0.1.59',latest:nw?'0.1.60':'0.1.59',newer:nw,size:15297592,auto:D.beh.autoUpdate!==false&&!q.includes('manual'),busy:q.includes('busy')?['원격 화면']:[],phase:'',checked:1,error:'',installError:'',skip:false,updated:q.includes('done')?{from:'0.1.56',to:'0.1.59'}:null,
+      releases:[['0.1.60','2027-01-05',['시연용 새 버전입니다.','원격 화면을 더 빨리 엽니다.']],['0.1.59','2026-12-27',['업데이트 화면이 생겼습니다. 현재 버전과 새 버전, 버전마다 달라진 점을 보여 줍니다.','새 버전이 나오면 자동으로 업데이트합니다.']],['0.1.56','2026-12-27',['모드가 생겼습니다.']]].slice(nw?0:1).map(r=>({version:r[0],date:r[1],notes:r[2]}))},D.upd||{})},
     'app.update_skip':()=>cmds['app.update_state'](),'app.update_seen':()=>cmds['app.update_state'](),'app.touch':()=>null,
     'app.update_install':a=>q.includes('busy')&&!a.force?{started:false,busy:['원격 화면']}:(D.upd={phase:'install'},{started:true}),
     'app.open_url':()=>({opened:true}),
     'app.info':()=>({server:'0.1.57',version:'0.6.28',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
+    'admin.status':()=>({on:!!D.beh.adminMode,items:/Mac/.test(navigator.platform||'')?[{id:'files',who:'Claude 가 쓰는 Claudy',name:'전체 디스크 접근 권한',what:'폴더마다 뜨는 「접근하려고 합니다」 창이 사라집니다',state:'no'},{id:'screen',who:'Claudy 설정 앱',name:'화면 기록',what:'다른 PC 에서 이 Mac 의 화면을 봅니다',state:'ok'}]:[{id:'account',who:'Windows 계정',name:'관리자 계정',what:'프로그램 설치와 서비스 설정에 필요합니다',state:'ok'}],log:D.beh.adminMode?['2026-12-27 18:00:00 관리자 모드를 켰습니다']:[]}),
+    'admin.open':()=>null,
+    'link.prepare':()=>({google:!q.includes('nologin'),naver:!q.includes('nologin'),error:''}),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
     'terminal.get':()=>clone(D.term),
     'terminal.open':()=>({ok:true}),
@@ -414,7 +418,7 @@ window.__demo=(function(){
     'files.start':a=>{if(!a.replace&&a.items.some(i=>i.name==='site.zip'))return {started:false,conflicts:['site.zip']};D.fj={n:0,up:a.up,host:a.name,items:a.items};return {started:true}},
     'files.status':()=>{const J=D.fj;if(!J)return {running:false,items:[]};J.n++;const run=J.n<5;return {running:run,up:J.up,host:J.host,items:J.items.map(i=>({name:i.name,dir:i.dir,size:i.size,state:run?'run':'ok',detail:'',done:J.up?undefined:i.size*J.n/5}))}},
     'files.cancel':()=>{if(D.fj)D.fj.n=9;return cmds['files.status']()},
-    'link.status':()=>({installed:true,provider:'google',enabled:true,state:'연결됨',detail:'',email:'user@example.com',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',accept_incoming:false,services:{ssh:22},relay:'wss://relay.example.com',devices:[{public:'AAA',fingerprint:'1111-2222-3333',name:'회사 PC',online:true,trusted:true,code:'483920',offers:['ssh'],ports:{ssh:47100,rdp:47101,desk:47102}},{public:'BBB',fingerprint:'4444-5555-6666',name:'노트북',online:true,trusted:false,code:'120773',offers:[],ports:{}}],log:['연결됨']}),
+    'link.status':()=>q.includes('loggedout')?{installed:true,provider:'google',enabled:false,state:'로그인 안 됨',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',services:{ssh:22},relay:'wss://relay.example.com',devices:[],log:[]}:({installed:true,provider:'google',enabled:true,state:'연결됨',detail:'',email:'user@example.com',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',accept_incoming:false,services:{ssh:22},relay:'wss://relay.example.com',devices:[{public:'AAA',fingerprint:'1111-2222-3333',name:'회사 PC',online:true,trusted:true,code:'483920',offers:['ssh'],ports:{ssh:47100,rdp:47101,desk:47102}},{public:'BBB',fingerprint:'4444-5555-6666',name:'노트북',online:true,trusted:false,code:'120773',offers:[],ports:{}}],log:['연결됨']}),
     'tunnel.status':()=>({state:D.beh.tunnel?'연결됨':'꺼짐',error:'',target:D.beh.tunnel?'tun@example.com:22 → 127.0.0.1:'+(D.beh.tunnelPort||22022):null}),
     'pick.file':a=>/exe/.test(a.filter||'')?'C:\\Users\\user\\AppData\\Roaming\\npm\\claude.cmd':'C:\\Users\\user\\.ssh\\id_rsa',
     'pick.folder':()=>'C:\\Users\\user\\projects'
@@ -465,6 +469,7 @@ const P={
  screen:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
  files:'<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>', file:'<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>', up:'<path d="M12 19V6M6 11l6-6 6 6"/>',
  update:'<path d="M12 4v10M7.5 10l4.5 4.5L16.5 10M5 19h14"/>',
+ admin:'<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
  link:'<circle cx="7" cy="12" r="3.5"/><circle cx="17" cy="12" r="3.5"/><path d="M10.5 12h3"/>'
 };
 function ic(n,s,w){s=s||16;return '<svg viewBox="0 0 24 24" width="'+s+'" height="'+s+'" fill="none" stroke="currentColor" stroke-width="'+(w||1.75)+'" stroke-linecap="round" stroke-linejoin="round">'+P[n]+'</svg>'}
@@ -476,7 +481,7 @@ const CATS=[
  null,
  ['ssh','원격 실행(SSH)','#3E98A6'],['auth','인증','#C9893F'],['security','보안','#C65D6F'],['terminal','터미널','#3A3A3F'],
  null,
- ['logs','실행 기록','#6B7B92'],['jobs','백그라운드 작업','#4E9A68'],['behavior','동작','#8A8D93'],['update','업데이트','#3B8F5A']
+ ['logs','실행 기록','#6B7B92'],['jobs','백그라운드 작업','#4E9A68'],['admin','관리자 모드','#B5533C'],['behavior','동작','#8A8D93'],['update','업데이트','#3B8F5A']
 ];
 const TITLES={};CATS.forEach(c=>{if(c)TITLES[c[0]]=c[1]});
 
@@ -601,6 +606,7 @@ const PAGES={
   return termMain();
  },
  link(){return linkPage()},
+ admin(){return adminPage()},
  update(){return updPage()},
  modes(){return S.mv==='files'?filesPage():modesPage()},
  behavior(){
@@ -617,15 +623,15 @@ const PAGES={
 async function loadLink(){try{S.lk=await call('link.status');S.lkErr=''}catch(e){S.lkErr=String(e.message||e)}if(S.tab==='link')render(true)}
 function lkBtn(cls,label,k,x){return '<button class="btn '+cls+'" data-a="lk" data-k="'+k+'" '+(x||'')+'>'+label+'</button>'}
 function linkPage(){
-  const L=S.lk||{};const devs=L.devices||[];
+  const L=S.lk||{};const devs=L.devices||[];const P=S.lkp||{};
   if(S.lk&&!L.installed)return grp('',card(row('기기 연결','이 판에는 기기 연결 구성 요소(claudy-link)가 들어 있지 않습니다','')));
   const st=L.state||'확인 중';const on=st==='연결됨';
   const dot='<span class="bd"><i class="dot '+(on?'ok':/로그인 안 됨|꺼짐/.test(st)?'idle':/중$/.test(st)?'run':'fail')+'"></i>'+esc(st)+'</span>';
   const logged=L.enabled&&!/로그인 안 됨|다시 로그인/.test(st);
   const nv=L.provider==='naver',who=nv?'네이버':'구글';
   let h=grp('계정',card(
-     row(logged?(L.email?esc(L.email):who+' 계정'):'로그인하지 않았습니다',logged?who+' 로그인 · 다음부터는 자동으로 로그인합니다':'로그인하면 같은 계정의 PC 끼리 주소 없이 연결할 수 있습니다',dot+' '+(S.lkBusy==='login'?'<span class="sub">브라우저에서 로그인하세요…</span>':logged?lkBtn('sec','로그아웃','logout'):lkBtn('sec','구글로 로그인','login','data-p="google"')+' '+lkBtn('sec','네이버로 로그인','login','data-p="naver"')))),
-     (S.lkErr?'<span style="color:var(--del)">'+esc(S.lkErr)+'</span>':L.detail?esc(L.detail):'로그인하지 않아도 호스트 등록과 SSH 접속은 지금처럼 씁니다. 구글에서는 이름과 전자우편, 네이버에서는 계정 번호만 받습니다'));
+     row(logged?(L.email?esc(L.email):who+' 계정'):'로그인하지 않았습니다',logged?who+' 로그인 · 다음부터는 자동으로 로그인합니다':'로그인하면 같은 계정의 PC 끼리 주소 없이 연결할 수 있습니다',dot+' '+(S.lkBusy==='login'?'<span class="sub">브라우저에서 로그인하세요…</span>':logged?lkBtn('sec','로그아웃','logout'):lkBtn('sec','구글로 로그인','login','data-p="google"'+(P.google?'':' disabled'))+' '+lkBtn('sec','네이버로 로그인','login','data-p="naver"'+(P.naver?'':' disabled'))))),
+     (S.lkErr?'<span style="color:var(--del)">'+esc(S.lkErr)+'</span>':L.detail?esc(L.detail):(!logged&&S.lkp&&!P.google&&!P.naver?(P.error?esc(P.error)+'. ':'로그인 앱 등록이 끝나지 않아 아직 쓸 수 없습니다. 등록이 끝나면 저절로 켜집니다. '):'')+'로그인하지 않아도 호스트 등록과 SSH 접속은 지금처럼 씁니다. 구글에서는 이름과 전자우편, 네이버에서는 계정 번호만 받습니다'));
   h+=grp('이 PC',card(
      row(esc(L.name||'이 PC'),'기기 지문 '+esc(L.fingerprint||''),'')+
      row('원격 접속 받기','승인한 기기가 이 PC 의 SSH 로 들어올 수 있습니다','<button class="tg'+(L.accept_incoming?' on':'')+'" data-a="lk" data-k="accept" role="switch" aria-checked="'+!!L.accept_incoming+'"></button>')+
@@ -671,6 +677,31 @@ async function linkAct(el){
     flash();
   }catch(e){S.lkErr=String(e.message||e)}
   render(true);setTimeout(loadLink,2500);
+}
+/* ── 관리자 모드 ── 필요한 권한을 한 화면에 모은다. 권한을 켜는 것은 언제나 사용자가 한다 */
+let admT=0;
+async function admPoll(){
+  clearTimeout(admT);if(S.tab!=='admin')return;
+  try{const v=await call('admin.status');if(JSON.stringify(v)!==JSON.stringify(S.adm)){S.adm=v;if(S.tab==='admin')render(true)}}catch(e){}
+  admT=setTimeout(admPoll,3000);
+}
+function adminPage(){
+  const A=S.adm,on=!!S.beh.adminMode,here=MAC?'이 Mac':'이 PC';
+  let h=grp('',card(row('관리자 모드',on?'켜져 있습니다':'꺼져 있습니다',tg('adminMode',on))),
+    '켜면 로그인 시 실행, 자동 업데이트'+(MAC||LINUX?'를':', 한글 접근 허용 창 자동 승인을')+' 함께 켜고, 아래 권한을 차례로 켜도록 안내합니다. 끄면 원래 값으로 돌아갑니다. '+here+' 에만 해당하며 Claude 의 도구나 원격 접속에는 이 모드를 켜는 기능이 없습니다');
+  if(!A)return h+grp('',card(emptyBox('확인 중…')));
+  const left=A.items.filter(x=>x.state==='no').length,first=A.items.findIndex(x=>x.state==='no');
+  const openable=!LINUX;
+  h+=grp('필요한 권한',card(A.items.map((x,i)=>row(esc(x.name),esc(x.who)+' · '+esc(x.what),
+     x.state==='ok'?'<span class="bd"><i class="dot ok"></i>됨</span>':(x.state==='no'?'<span class="bd"><i class="dot fail"></i>꺼짐</span> ':'<span class="sub">확인 전</span> ')+(openable?btn(on&&i===first?'pri':'sec','설정 열기','admOpen','data-v="'+x.id+'"'):''))).join('')),
+     S.admErr?'<span style="color:var(--del)">'+esc(S.admErr)+'</span>':left?left+'개가 꺼져 있습니다. 위에서부터 「설정 열기」를 누르고 '+(MAC?'목록에서 켜세요. 「Claude 가 쓰는 Claudy」의 권한은 목록에 Claude 나 claudy 로 나옵니다. 켠 뒤 그 앱을 다시 시작해야 할 수 있습니다':'켜세요'):A.items.some(x=>x.state==='unknown')?'「확인 전」은 Claude 앱을 다시 켠 뒤 확인됩니다':'모두 켜져 있습니다');
+  const T=MAC?[['Mac 암호와 지문','macOS 가 본인인지 확인하는 단계입니다. 어떤 앱도 대신할 수 없습니다'],['macOS 권한 창','권한마다 한 번은 직접 켜야 합니다. 켠 권한은 다음 업데이트에도 남습니다']]
+    :LINUX?[['sudo 암호','시스템이 본인인지 확인하는 단계입니다']]:[['사용자 계정 컨트롤(UAC) 창','관리자 권한이 필요한 프로그램마다 Windows 가 묻습니다']];
+  h+=grp('이 모드로 줄지 않는 창',card(T.concat([
+     ['Claude 앱의 확인 카드','Claude 가 관리합니다. Claude 앱의 설정에서만 바꿀 수 있습니다'],
+     ['차단한 명령','디스크를 지우거나 PC 를 끄는 명령은 계속 막습니다. 「보안」 화면에서 바꿉니다']]).map(x=>row(x[0],x[1],'')).join('')));
+  if(A.log.length)h+=grp('기록',card('<div class="row startup"><div class="logbox">'+esc(A.log.slice().reverse().join('\n'))+'</div></div>'));
+  return h;
 }
 /* ── 모드 ─────────────────────────────────────────────────────
    호스트 하나를 고르고 어떻게 쓸지 고른다. 접속 정보는 모두 호스트 등록 값을 쓴다. */
@@ -1116,6 +1147,7 @@ function renderSide(){
     h+='<button class="si'+(S.tab===c[0]?' on':'')+'" data-a="tab" data-t="'+c[0]+'"><span class="ib20" style="background:'+c[2]+'">'+ic(c[0],12)+'</span><span class="nm">'+c[1]+'</span>'+(c[0]==='update'&&S.upd&&S.upd.newer?'<i class="newdot" role="img" aria-label="새 버전 있음"></i>':'')+'</button>';
   });
   if(open)h+='</div>';
+  if(S.beh&&S.beh.adminMode)h+='<div class="sg"><div class="admb"><span>관리자 모드 켜짐</span><button class="btn sec" data-a="admOff">끄기</button></div></div>';
   $('#side').innerHTML=h;
 }
 function statText(){
@@ -1276,9 +1308,10 @@ async function enter(tab){
     else if(tab==='jobs')await loadJobs(false);
     else if(tab==='security'){const g=await call('security.get');S.sec=g;if(S.tab==='security')render(true)}
     else if(tab==='modes')remPoll();
+    else if(tab==='admin')admPoll();
     else if(tab==='terminal'){S.tv='main';S.term=await call('terminal.get');if(S.tab==='terminal')render(true)}
     else if(tab==='update'){await updCheck(false);if(S.upd&&S.upd.updated)call('app.update_seen').catch(()=>{})}
-    else if(tab==='link'){await loadLink()}
+    else if(tab==='link'){loadLink();S.lkp=await call('link.prepare');if(S.tab==='link')render(true)}
     else if(tab==='behavior'){S.beh=await call('behavior.get');await loadTunnel();if(S.tab==='behavior')render(true)}
   }catch(e){}
 }
@@ -1393,6 +1426,8 @@ document.addEventListener('click',async e=>{
    case 'tcred':S.tv='credits';render();break;
    case 'isoClose':{if(confirm('격리 실행 중인 프로그램을 모두 닫습니다. 저장하지 않은 작업은 사라집니다.')){try{await call('isolation.close_all')}catch(err){}await loadTunnel();render(true);flash()}break}
    case 'lk':await linkAct(el);break;
+   case 'admOpen':try{await call('admin.open',{id:el.dataset.v})}catch(err){S.admErr=String(err.message||err);render(true)}break;
+   case 'admOff':S.beh=await call('behavior.set',{adminMode:false});render(true);flash();break;
    case 'mopen':case 'mremote':case 'rempw':case 'rempermit':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
    case 'tg':{
      const k=el.dataset.k;
@@ -1403,6 +1438,7 @@ document.addEventListener('click',async e=>{
      else if(k==='remOn')await remSet({on:!(S.rem&&S.rem.on)});
      else if(k==='remView')await remSet({viewOnly:!(S.rem&&S.rem.viewOnly)});
      else if(k==='autoUpdate'){S.upd.auto=!S.upd.auto;render(true);S.beh=await call('behavior.set',{autoUpdate:S.upd.auto});flash()}
+     else if(k==='adminMode'){S.beh=await call('behavior.set',{adminMode:!S.beh.adminMode});S.adm=await call('admin.status');render(true);renderSide();flash()}
      else if(k==='hwpGuard'){const v=!(S.auto&&S.auto.hwpGuard);S.auto.hwpGuard=v;render(true);S.beh=await call('behavior.set',{hwpGuard:v});await loadTunnel();flash()}
      else{const v=!S.beh[k];S.beh[k]=v;render(true);const o={};o[k]=v;S.beh=await call('behavior.set',o);render(true);flash()}
      break}

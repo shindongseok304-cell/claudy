@@ -87,6 +87,13 @@ fn permits(ask: bool) -> Permits {
     p
 }
 
+/// 이 앱이 받은 Mac 권한. (화면 기록, 기기 제어)
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_permits() -> (bool, bool) {
+    let p = permits(false);
+    (p.screen, p.input)
+}
+
 fn parse_permits(t: &str) -> Permits {
     let v: Value = serde_json::from_str(t.trim()).unwrap_or(Value::Null);
     Permits { screen: v["screen"] == true, input: v["input"] == true }
@@ -137,7 +144,7 @@ fn has_password(data: &Path) -> bool {
 fn host_args(data: &Path, port: u16, c: Conf, password_file: Option<&Path>) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = ["--bind", "127.0.0.1", "--port", &port.to_string()].iter().map(Into::into).collect();
     // 보기만이면 클립보드와 파일도 내주지 않는다. 재부팅, 소리, 녹화, 복사한 파일 가져가기는 켜지 않는다
-    let policy: &[&str] = if c.view_only { &["--policy", "view", "--clipboard", "off"] } else { &["--policy", "default", "--clipboard", "both", "--files"] };
+    let policy: &[&str] = if c.view_only { &["--policy", "view", "--clipboard", "off"] } else { &["--policy", "default", "--clipboard", "both", "--allow-clipboard", "--files"] };
     a.extend(policy.iter().map(Into::into));
     a.push("--data-dir".into());
     a.push(dir(data).into());
@@ -150,7 +157,7 @@ fn host_args(data: &Path, port: u16, c: Conf, password_file: Option<&Path>) -> V
     a
 }
 
-fn quiet(exe: &Path) -> Command {
+pub(crate) fn quiet(exe: &Path) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(exe);
     #[cfg(windows)]
@@ -497,6 +504,8 @@ pub fn dispatch(r: &Remote, data: &Path, cmd: &str, host: Option<Host>, o: HostO
         // 없는 권한을 청하고 시스템 설정의 그 화면을 연다
         "remote.permit" => {
             let pane = if args["what"] == "input" { "Privacy_Accessibility" } else { "Privacy_ScreenCapture" };
+            #[cfg(target_os = "macos")]
+            crate::admin::claim_bundle();
             permits(true);
             let _ = Command::new("/usr/bin/open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).status();
             Ok(r.value(data))

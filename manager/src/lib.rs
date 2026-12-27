@@ -1,5 +1,6 @@
 //! Claudy 설정 프로그램의 데이터 처리와 명령 처리. 화면은 ui/index.html(WebView2)이 맡는다.
 
+pub mod admin;
 pub mod api;
 pub mod bundle;
 #[cfg(windows)]

@@ -20,6 +20,9 @@ Xvfb :97 -screen 0 1280x800x24 >/dev/null 2>&1 & pids+=($!)
 sleep 2
 xterm -geometry 100x30+40+40 -bg navy -fg white -e 'while :; do date; sleep 0.3; done' & pids+=($!)
 
+# 뷰어가 친 글자를 받는 창
+LC_ALL=C.UTF-8 xterm -u8 -geometry 60x8+20+560 -e "stty -echo; cat > $OUT/typed.txt" & pids+=($!)
+
 ssh-keygen -qt ed25519 -N '' -f "$W/hk"; ssh-keygen -qt ed25519 -N '' -f "$W/ck"
 chmod 755 "$W"; mkdir -p "$W/home"
 cat > "$W/sshd" <<C
@@ -45,12 +48,15 @@ install -m 755 grc/target/release/grc-host "$B/grc-host"
 cat > "$B/grc-viewer-gui" <<V
 #!/bin/sh
 while [ \$# -gt 0 ]; do case "\$1" in --id) I=\$2;; --addr) A=\$2;; --pin) P=\$2;; esac; shift; done
-exec $ROOT/grc/target/release/grc-viewer --id "\$I" --addr "\$A" --pin "\$P" --mode unattended --password-file $W/pw --stats --wait 4 --save-frame $OUT/frame.bmp > $OUT/viewer.txt 2>&1
+exec $ROOT/grc/target/release/grc-viewer --id "\$I" --addr "\$A" --pin "\$P" --mode unattended --password-file $W/pw --stats --wait 4 --click 150,600 --type 'Claudy 한글 가나 ok
+' --send-text '클립보드 한글' --save-frame $OUT/frame.bmp > $OUT/viewer.txt 2>&1
 V
 chmod +x "$B/grc-viewer-gui"
 CLAUDY_REMOTE_TEST="$(id -un)@127.0.0.1:47223:$W/ck:$W/home" "$D" real_remote --nocapture || { cat "$W/sshd.log" "$OUT/viewer.txt"; exit 1; }
 cat "$OUT/viewer.txt"
 grep -q '화면 1280x800' "$OUT/viewer.txt"
+cat "$OUT/typed.txt"
+grep -qx 'Claudy 한글 가나 ok' "$OUT/typed.txt"
 convert "$OUT/frame.bmp" "$OUT/frame.png" && rm "$OUT/frame.bmp"
 
 # 뷰어 창의 첫 화면(비밀번호만 묻는 화면)

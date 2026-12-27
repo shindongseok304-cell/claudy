@@ -22,6 +22,9 @@ pub const NAVER_ISSUER: &str = "https://nid.naver.com";
 /// 네이버는 등록한 Callback URL 과 같은 주소로만 되돌려 준다. 그래서 포트를 고정한다
 pub const NAVER_CALLBACK_PORT: u16 = 47099;
 
+/// 로그인 앱의 클라이언트 ID 를 적어 두는 곳. 등록이 끝나면 새 판을 내지 않아도 모든 PC 에서 로그인이 켜진다
+pub const LOGIN_URL: &str = "https://genealogypost.com/wp-content/uploads/claudy/login.json";
+
 pub const PROVIDERS: [&str; 2] = ["google", "naver"];
 
 /// 받는 쪽이 내줄 수 있는 서비스 이름. 이 밖의 이름은 거절한다
@@ -58,6 +61,11 @@ pub struct Settings {
     /// 네이버 애플리케이션 Client ID
     #[serde(default)]
     pub naver_client_id: String,
+    /// 홈페이지의 login.json 에서 받아 둔 클라이언트 ID(공개해도 되는 값). 위의 두 값이 비어 있을 때 쓴다
+    #[serde(default)]
+    pub found_google: String,
+    #[serde(default)]
+    pub found_naver: String,
     /// 로그인에 쓰는 서비스. google(기본) | naver
     #[serde(default)]
     pub provider: String,
@@ -84,6 +92,8 @@ impl Default for Settings {
             relay_url: String::new(),
             client_id: String::new(),
             naver_client_id: String::new(),
+            found_google: String::new(),
+            found_naver: String::new(),
             provider: String::new(),
             auth_url: String::new(),
             token_url: String::new(),
@@ -108,12 +118,12 @@ impl Settings {
     }
 
     pub fn client_of(&self, provider: &str) -> String {
-        let (own, env) = if provider == "naver" {
-            (self.naver_client_id.trim(), option_env!("CLAUDY_NAVER_CLIENT_ID"))
+        let (own, found, env) = if provider == "naver" {
+            (&self.naver_client_id, &self.found_naver, option_env!("CLAUDY_NAVER_CLIENT_ID"))
         } else {
-            (self.client_id.trim(), option_env!("CLAUDY_GOOGLE_CLIENT_ID"))
+            (&self.client_id, &self.found_google, option_env!("CLAUDY_GOOGLE_CLIENT_ID"))
         };
-        if own.is_empty() { built(env) } else { own.to_string() }
+        [own, found].into_iter().map(|v| v.trim()).find(|v| !v.is_empty()).map(str::to_string).unwrap_or_else(|| built(env))
     }
 
     pub fn client(&self) -> String {
