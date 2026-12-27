@@ -6,7 +6,7 @@ Push-Location manager; cargo build --release; if ($LASTEXITCODE) { throw 'build'
 $exe = Join-Path (Get-Location) 'manager\target\release\ClaudyManager.exe'
 $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'claudy-home'; New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
-using System; using System.Drawing; using System.Runtime.InteropServices;
+using System; using System.Text; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices;
 public static class W {
   public struct R { public int L, T, Rt, B; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -16,14 +16,29 @@ public static class W {
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+  public delegate bool P(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(P p, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public static string List(uint pid) { var o = new StringBuilder(); EnumWindows((h, l) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid) { var t = new StringBuilder(200); GetWindowText(h, t, 200); o.AppendLine(h + " visible=" + IsWindowVisible(h) + " [" + t + "] " + Rect(h)); } return true; }, IntPtr.Zero); return o.ToString(); }
+  // the settings window: visible, titled "Claudy ..."
+  public static IntPtr Find(uint pid) { IntPtr f = IntPtr.Zero; EnumWindows((h, l) => { uint q; GetWindowThreadProcessId(h, out q); if (q == pid && IsWindowVisible(h)) { var t = new StringBuilder(200); GetWindowText(h, t, 200); if (t.ToString().StartsWith("Claudy")) { f = h; return false; } } return true; }, IntPtr.Zero); return f; }
   public static string Rect(IntPtr h) { R r; GetWindowRect(h, out r); return r.L + "," + r.T + "," + (r.Rt - r.L) + "," + (r.B - r.T); }
   public static string Client(IntPtr h) { R r; GetClientRect(h, out r); return r.Rt + "," + r.B; }
   public static void Shot(IntPtr h, string p) { R r; GetWindowRect(h, out r); using (var b = new Bitmap(r.Rt - r.L, r.B - r.T)) { using (var g = Graphics.FromImage(b)) { var d = g.GetHdc(); PrintWindow(h, d, 2); g.ReleaseHdc(d); } b.Save(p); } }
 }
 '@
 [void][W]::SetProcessDPIAware()
-function Start-App { $p = Start-Process $exe -PassThru; for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break } }; if ($p.MainWindowHandle -eq 0) { throw 'no window' }; Start-Sleep 5; $p }
-$p = Start-App; $h = $p.MainWindowHandle
+function Start-App {
+  $p = Start-Process $exe -PassThru; $null = $p.Handle; $h = [IntPtr]::Zero
+  for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $h = [W]::Find($p.Id) }
+  Start-Sleep 5; $h = [W]::Find($p.Id)
+  if ($p.HasExited) { throw "app exited $($p.ExitCode)" }
+  if ($h -eq [IntPtr]::Zero) { [Console]::WriteLine([W]::List($p.Id)); throw 'no window' }
+  $script:h = $h; $script:p = $p
+}
+Start-App
 "first  $([W]::Rect($h)) client $([W]::Client($h))"
 $style = [W]::GetWindowLong($h, -16)
 if (-not ($style -band 0x40000)) { throw 'no sizing border' }
@@ -37,7 +52,7 @@ if (-not ($style -band 0x10000)) { throw 'no maximize box' }
 [void][W]::SendMessage($h, 0x10, 0, 0); Start-Sleep 2
 Get-Content "$env:USERPROFILE\.claudy\window.json"
 Stop-Process -Id $p.Id -Force; Start-Sleep 2
-$p = Start-App; "again  $([W]::Rect($p.MainWindowHandle))"
-if ([W]::Rect($p.MainWindowHandle) -ne '60,40,900,660') { throw 'not remembered' }
+Start-App; "again  $([W]::Rect($h))"
+if ([W]::Rect($h) -ne '60,40,900,660') { throw 'not remembered' }
 Stop-Process -Id $p.Id -Force
 'window test passed'
