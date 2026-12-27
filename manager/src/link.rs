@@ -95,6 +95,10 @@ impl Agent {
         }
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.lock().as_ref().map(Child::id)
+    }
+
     pub fn stop(&self) {
         if let Some(mut c) = self.lock().take() {
             let _ = c.kill();

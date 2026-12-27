@@ -1737,19 +1737,44 @@ if (-not $alive) {{
 /// 공개 저장소(릴리스 파일을 받는 곳)
 const RELEASE_REPO: &str = "shindongseok304-cell/claudy";
 
-/// 받을 판. latest 면 공개 저장소의 최신 릴리스 태그
-async fn resolve_version(v: &str) -> Result<String, String> {
-    if v != "latest" {
-        return Ok(v.trim_start_matches('v').to_string());
-    }
-    let out = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("curl -fsSL --proto =https --proto-redir =https --tlsv1.2 https://api.github.com/repos/{RELEASE_REPO}/releases/latest | sed -n 's/.*\"tag_name\": *\"v\\{{0,1\\}}\\([^\"]*\\)\".*/\\1/p' | head -1"))
+/// 판마다 설치 파일의 SHA-256 을 적은 목록. 새 판은 이 목록에 오른 뒤에 받는다
+const FEED_URL: &str = "https://genealogypost.com/wp-content/uploads/claudy/updates.json";
+
+async fn feed() -> Result<serde_json::Value, String> {
+    let out = tokio::process::Command::new("curl")
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-time", "30", FEED_URL])
         .output()
         .await
-        .map_err(|e| format!("최신 판을 확인하지 못했다: {e}"))?;
-    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if t.is_empty() { Err("최신 판을 확인하지 못했다(네트워크 확인)".into()) } else { Ok(t) }
+        .map_err(|e| format!("판 목록을 받지 못했다: {e}"))?;
+    serde_json::from_slice(&out.stdout).map_err(|_| "판 목록을 받지 못했다(네트워크 확인)".to_string())
+}
+
+/// 목록에 적힌 설치 파일의 SHA-256. 목록에 없는 판은 받지 않는다
+fn feed_sha(feed: &serde_json::Value, ver: &str, file: &str) -> Result<String, String> {
+    feed["releases"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["version"] == ver))
+        .and_then(|r| r["files"][file]["sha256"].as_str())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|s| s.to_ascii_lowercase())
+        .ok_or_else(|| format!("genealogypost 의 판 목록에 v{ver} {file} 이 없다. 확인할 수 없는 설치 파일은 받지 않는다"))
+}
+
+fn newest(feed: &serde_json::Value, file: &str) -> Option<String> {
+    let key = |v: &str| v.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    feed["releases"].as_array()?.iter().filter(|r| r["files"][file].is_object()).filter_map(|r| r["version"].as_str()).max_by_key(|v| key(v)).map(String::from)
+}
+
+/// 받을 판과 그 설치 파일의 SHA-256. latest 면 판 목록의 가장 새 판
+async fn resolve_version(v: &str, file: &str) -> Result<(String, String), String> {
+    let feed = feed().await?;
+    let ver = if v == "latest" { newest(&feed, file).ok_or("판 목록이 비어 있다")? } else { v.trim_start_matches('v').to_string() };
+    let p: Vec<&str> = ver.split('.').collect();
+    if p.len() != 3 || !p.iter().all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit())) {
+        return Err("판 번호가 올바르지 않다".into());
+    }
+    let sha = feed_sha(&feed, &ver, file)?;
+    Ok((ver, sha))
 }
 
 async fn sh_run(script: &str, secs: u64) -> Result<String, String> {
@@ -1779,13 +1804,14 @@ async fn self_update_mac(v: &str, manager: bool) -> Result<String, String> {
     if !cfg!(target_os = "macos") {
         return Err("이 PC 자기 갱신은 macOS 만 된다".into());
     }
-    let ver = resolve_version(v).await?;
+    let (ver, sha) = resolve_version(v, "Mac.zip").await?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let ext = exe.parent().and_then(|p| p.parent()).ok_or("확장 폴더를 찾지 못했다")?.to_path_buf();
     let script = format!(
         r#"set -e
 T=$(mktemp -d); cd "$T"
 curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o m.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Mac.zip"
+echo "{sha}  m.zip" | shasum -a 256 -c - >/dev/null || {{ echo "받은 설치 파일이 판 목록과 다르다"; exit 5; }}
 unzip -q m.zip; mkdir mc; unzip -q "Claudy_v{ver}_Mac/claudy-{ver}-mac.mcpb" -d mc
 if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/claudy com.claudy.server >/dev/null 2>&1 && echo "로컬 인증서로 서명"; else codesign --force --sign - --identifier com.claudy.server mc/server/claudy && echo "ad-hoc 서명"; fi
 E={ext}
@@ -1808,13 +1834,14 @@ async fn fetch_windows_release(v: &str) -> Result<(String, String, String), Stri
     if cfg!(windows) {
         return Err("version 으로 받는 원격 갱신은 macOS·Linux 의 Claudy 에서 한다. Windows 에서는 파일 경로를 준다".into());
     }
-    let ver = resolve_version(v).await?;
+    let (ver, sha) = resolve_version(v, "Windows.zip").await?;
     let dir = util::base_dir().join("updates").join(format!("v{ver}"));
     let d = util::sh_quote(&dir.to_string_lossy());
     let script = format!(
         r#"set -e
 rm -rf {d}; mkdir -p {d}; cd {d}
 curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o w.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Windows.zip"
+echo "{sha}  w.zip" | {{ shasum -a 256 -c - 2>/dev/null || sha256sum -c -; }} >/dev/null || {{ echo "받은 설치 파일이 판 목록과 다르다"; exit 5; }}
 unzip -q w.zip; mkdir mc; unzip -q "Claudy_v{ver}_Windows/claudy-{ver}-windows.mcpb" -d mc"#,
         repo = RELEASE_REPO,
     );

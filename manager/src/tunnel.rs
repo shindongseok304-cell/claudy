@@ -275,6 +275,10 @@ impl Tunnel {
         }
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.lock().child.as_ref().map(Child::id)
+    }
+
     /// 화면에 보일 상태. 연결 뒤 5초가 지나도 살아 있으면 연결됨으로 본다
     pub fn status(&self) -> serde_json::Value {
         let g = self.lock();

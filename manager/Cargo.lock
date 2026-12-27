@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "claudy-manager"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "base64",
  "chrono",
@@ -201,6 +201,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "tao",
  "toml 1.2.0+spec-1.1.0",
  "tray-icon",

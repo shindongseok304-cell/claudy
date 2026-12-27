@@ -383,6 +383,10 @@ pub fn start(h: Host, o: HostOpts, up: bool, local: &str, remote: &str, items: V
     Ok(json!({"started": true}))
 }
 
+pub fn running() -> bool {
+    lock().running
+}
+
 pub fn status() -> Value {
     let j = lock();
     let items: Vec<Value> = j

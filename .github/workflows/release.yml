@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
@@ -37,12 +37,20 @@ jobs:
         with:
           name: bin-cross
           path: dist/bin
+      # 설정 앱 안에 담기는 Windows 프로그램. 실제 Windows 에서 켜지는지 따로 본다
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-parts
+          path: |
+            */target/x86_64-pc-windows-gnu/release/claudy-link.exe
+            */target/x86_64-pc-windows-gnu/release/grc-host.exe
+            */target/x86_64-pc-windows-gnu/release/grc-viewer-gui.exe
   mac:
     name: macOS 빌드
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -79,3 +87,45 @@ jobs:
         with:
           name: release
           path: dist/release
+  # 방금 만든 설치 파일로 이전 판에서 업데이트되는지, 바뀐 파일을 거절하는지, 켜지지 않는 새 판에서 되돌아오는지 본다
+  update-linux:
+    needs: package
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: rel
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libgtk-3-dev libxdo-dev libssl-dev xvfb dbus-x11
+      - run: cd manager && cargo build
+      - run: xvfb-run -a dbus-run-session bash scripts/test_update_linux.sh rel
+  update-windows:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: rel
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-parts
+          path: parts
+      - name: 설정 앱에 담긴 프로그램이 켜지는지 확인
+        shell: powershell
+        run: |
+          $bad = 0; $all = @(Get-ChildItem parts -Recurse -Filter *.exe)
+          foreach ($e in $all) {
+            $p = Start-Process $e.FullName -ArgumentList '--help' -PassThru -WindowStyle Hidden -RedirectStandardOutput o.txt -RedirectStandardError e.txt
+            $null = $p.Handle
+            if ($p.WaitForExit(8000)) { $c = $p.ExitCode } else { $p.Kill(); $c = 'running' }
+            "PART $($e.Name) $c"; if ($c -ne 'running' -and $c -lt 0) { $bad++ }
+          }
+          if (-not $all.Count) { throw 'no parts' }
+          exit $bad
+      - run: cd manager; cargo build
+      - shell: powershell
+        run: ./scripts/test_update.ps1 rel

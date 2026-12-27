@@ -264,6 +264,12 @@ impl Remote {
         })
     }
 
+    /// 화면을 내주고 있거나 보고 있는가
+    pub fn busy(&self, data: &Path) -> bool {
+        let v = self.value(data);
+        v["session"] == true || v["open"].as_array().is_some_and(|a| !a.is_empty())
+    }
+
     /// 화면에서 온 설정. on, viewOnly, password 가운데 준 것만 바꾼다
     fn set(&self, data: &Path, args: &Value) -> Result<Value, String> {
         if let Some(why) = host_blocked() {
