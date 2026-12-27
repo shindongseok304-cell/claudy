@@ -23,11 +23,8 @@ cp server/target/x86_64-pc-windows-gnu/release/claudy.exe $OUT/windows/
 # 로그인과 기기 연결(claudy-link). 설정 앱이 있는 대상만 만든다. Windows 판은 설정 앱 안에 담는다
 (cd link
  cargo build --release
- cargo build --release --target x86_64-pc-windows-gnu
- cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31)
+ cargo build --release --target x86_64-pc-windows-gnu)
 cp link/target/release/claudy-link $OUT/linux-x86_64/
-# arm64 판은 중개 서버용이다. 배포 파일에는 넣지 않는다
-cp link/target/aarch64-unknown-linux-gnu/release/claudy-link $OUT/linux-arm64/
 export CLAUDY_LINK_EXE=$ROOT/link/target/x86_64-pc-windows-gnu/release/claudy-link.exe
 
 # 원격 화면(GRC 포크). 내주는 쪽과 보는 쪽. 공개 저장소에는 소스가 없어 건너뛰고, 그러면 원격 두 모드가 없는 판이 된다

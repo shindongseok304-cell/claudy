@@ -73,6 +73,18 @@ jobs:
           Stop-Process -Id $h.Id -Force
           $o
           if ($o -notmatch '\d{3,}x\d{3,}') { throw "no screen" }
+  # genealogypost 의 중개 서버에 올리는 실행 파일. arm64 실행기는 공개 저장소에서 무료다
+  relay-arm64:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cd link && cargo test --release && strip target/release/claudy-link && target/release/claudy-link --help | head -3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claudy-link-arm64
+          path: link/target/release/claudy-link
   windows-helper:
     runs-on: windows-latest
     steps:
