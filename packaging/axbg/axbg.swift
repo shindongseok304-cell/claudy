@@ -15,6 +15,11 @@ func jsonOut(_ d: Any) {
 struct Fail: Error { let msg: String }
 
 func findApp(_ id: String) throws -> NSRunningApplication {
+    // 같은 앱이 둘 떠 있으면 pid 로 가른다
+    if let p = Int32(id) {
+        if let a = NSRunningApplication(processIdentifier: p) { return a }
+        throw Fail(msg: "앱이 실행 중이 아님 pid \(p)")
+    }
     for _ in 0..<5 {
         if let a = NSRunningApplication.runningApplications(withBundleIdentifier: id).first { return a }
         usleep(200_000)

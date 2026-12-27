@@ -43,9 +43,6 @@ fn viewer_exe() -> Option<PathBuf> {
 
 /// 이 PC 의 화면을 내줄 수 없는 까닭. 내줄 수 있으면 None
 fn host_blocked() -> Option<&'static str> {
-    if cfg!(target_os = "macos") {
-        return Some("Mac 은 화면을 보는 쪽으로만 쓸 수 있습니다. 화면을 내주는 기능은 Windows 와 Linux(X11)에 있습니다");
-    }
     if cfg!(target_os = "linux") {
         let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
         if std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland") || set("WAYLAND_DISPLAY") {
@@ -59,6 +56,40 @@ fn host_blocked() -> Option<&'static str> {
         return Some("원격 화면 프로그램이 이 판에 들어 있지 않습니다");
     }
     None
+}
+
+/// Mac 에서 화면을 읽고 조작하려면 사용자가 시스템 설정에서 허용해야 한다. (화면 기록, 손쉬운 사용)
+/// 허용은 이 앱 이름으로 받는다. grc-host 는 이 앱이 띄우므로 같은 허용을 쓴다. 다른 운영체제는 언제나 된다
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Permits {
+    screen: bool,
+    input: bool,
+}
+
+fn permits(ask: bool) -> Permits {
+    let all = Permits { screen: true, input: true };
+    if !cfg!(target_os = "macos") {
+        return all;
+    }
+    // 한 프로세스 안에서는 처음 물은 답이 남아 있으므로 매번 새로 띄워 묻는다. 화면이 3초마다 부르니 잠깐은 기억한다
+    static LAST: Mutex<Option<(Instant, Permits)>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((t, p)) = *g {
+        if !ask && (p == all && t.elapsed() < Duration::from_secs(60) || t.elapsed() < Duration::from_secs(2)) {
+            return p;
+        }
+    }
+    let p = host_exe()
+        .and_then(|exe| quiet(&exe).arg(if ask { "--ask-permissions" } else { "--permissions" }).stdin(Stdio::null()).output().ok())
+        .map(|o| parse_permits(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(Permits { screen: false, input: false });
+    *g = Some((Instant::now(), p));
+    p
+}
+
+fn parse_permits(t: &str) -> Permits {
+    let v: Value = serde_json::from_str(t.trim()).unwrap_or(Value::Null);
+    Permits { screen: v["screen"] == true, input: v["input"] == true }
 }
 
 pub fn dir(data: &Path) -> PathBuf {
@@ -215,7 +246,13 @@ impl Remote {
             None => None,
         };
         let mut cmd = quiet(&exe);
+        // Mac 과 Linux: 이 앱이 갑자기 끝나도 화면 내주기가 남지 않게 한다
+        cmd.env("CLAUDY_PARENT", std::process::id().to_string());
         cmd.args(host_args(data, port, c, secret.as_ref().map(|s| s.0.as_path()))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let ok = permits(false);
+        if !ok.screen || !ok.input && !c.view_only {
+            return Err(format!("macOS 「시스템 설정」의 「개인정보 보호 및 보안」에서 Claudy 의 {} 권한을 켜세요", if ok.screen { "「손쉬운 사용」" } else { "「화면 기록」" }));
+        }
         let mut child = spawn(cmd).map_err(|e| format!("원격 화면 프로그램을 띄우지 못했습니다: {e}"))?;
         let t0 = Instant::now();
         loop {
@@ -254,6 +291,7 @@ impl Remote {
         json!({
             "blocked": host_blocked(),
             "viewer": viewer_exe().is_some(),
+            "permits": if cfg!(target_os = "macos") && host_blocked().is_none() { let p = permits(false); json!({"screen": p.screen, "input": p.input}) } else { Value::Null },
             "on": c.on,
             "viewOnly": c.view_only,
             "password": has_password(data),
@@ -456,6 +494,13 @@ pub fn dispatch(r: &Remote, data: &Path, cmd: &str, host: Option<Host>, o: HostO
     match cmd {
         "remote.status" => Ok(r.value(data)),
         "remote.set" => r.set(data, args),
+        // 없는 권한을 청하고 시스템 설정의 그 화면을 연다
+        "remote.permit" => {
+            let pane = if args["what"] == "input" { "Privacy_Accessibility" } else { "Privacy_ScreenCapture" };
+            permits(true);
+            let _ = Command::new("/usr/bin/open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).status();
+            Ok(r.value(data))
+        }
         "remote.open" => {
             let h = host.ok_or("호스트를 고르세요")?;
             r.open(data, &h, &o)?;
@@ -495,6 +540,12 @@ mod tests {
         for a in [&full, &view] {
             assert!(!a.contains("--auto-accept") && !a.contains("--unattended") && !a.contains("--allow-reboot"));
         }
+    }
+
+    #[test]
+    fn permits_need_a_clear_yes() {
+        assert_eq!(parse_permits("{\"screen\":true,\"input\":false}\n"), Permits { screen: true, input: false });
+        assert_eq!(parse_permits(""), Permits { screen: false, input: false });
     }
 
     #[test]

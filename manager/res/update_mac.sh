@@ -10,7 +10,9 @@ say "설치 시작 v$VER → $DST"
 SRV="$X/mc/server/claudy"; APP="$X/Claudy_v${VER}_Mac/Claudy.app"
 [ -f "$SRV" ] && [ -d "$APP" ] || fail "설치 파일에 서버나 설정 앱이 없음"
 SIGN="$HOME/.claudy/sign/sign.sh"
-sign() { if [ -x "$SIGN" ]; then "$SIGN" "$1" "$2" >/dev/null 2>&1; else codesign --force --deep --sign - --identifier "$2" "$1" >/dev/null 2>&1; fi; }
+# 배포본의 고정 서명은 그대로 둔다. 다시 서명하면 판마다 다른 앱으로 보여 사용자가 켜 둔 macOS 권한이 풀린다
+kept() { codesign --verify "$1" 2>/dev/null && ! codesign -dvv "$1" 2>&1 | grep -q '^Signature=adhoc'; }
+sign() { if [ -x "$SIGN" ]; then "$SIGN" "$1" "$2" >/dev/null 2>&1; elif ! kept "$1"; then codesign --force --deep --sign - --identifier "$2" "$1" >/dev/null 2>&1; fi; }
 # 확장 묶음(zip)은 실행 권한을 담지 않는다(12.09 실측: 교체한 서버가 Permission denied)
 chmod +x "$SRV"; sign "$SRV" com.claudy.server
 [ -f "$X/mc/server/axbg" ] && { chmod +x "$X/mc/server/axbg"; sign "$X/mc/server/axbg" com.claudy.axbg; }

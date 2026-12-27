@@ -24,7 +24,7 @@
 | macOS | `scripts/build_mac.sh` | `dist/bin/mac` (서명 스크립트를 `CLAUDY_SIGN` 으로 주면 그것으로 서명) |
 | 어디서나 | `scripts/package.sh` | `dist/release` 의 zip·tar.gz |
 
-macOS 판은 ad-hoc 서명이다. 받은 사람의 Mac 에서 처음 열 때 「확인되지 않은 개발자」 경고가 나오면 Finder 에서 오른쪽 클릭 → 열기로 연다.
+실행기가 만든 macOS 판은 ad-hoc 서명이다. 공개하기 전에 서명 키가 있는 Mac 에서 `CLAUDY_SIGN=<서명 스크립트> scripts/sign_mac.sh <받은 Mac.zip> <결과 zip>` 으로 고정 서명을 입힌다. 그래야 업데이트해도 사용자가 켜 둔 macOS 권한이 풀리지 않는다. Apple 인증서는 아니므로 받은 사람의 Mac 에서 처음 열 때 「확인되지 않은 개발자」 경고가 나오면 Finder 에서 오른쪽 클릭 → 열기로 연다.
 
 ## 빌드에 쓰는 Rust
 

@@ -1,0 +1,22 @@
+name: Mac 조작 시험
+on:
+  push:
+    branches: [main, mac-input]
+    paths: ['grc/**', 'scripts/test_mac_input.sh', 'scripts/mac_input/**', '.github/workflows/mac.yml']
+jobs:
+  mac-input:
+    if: github.event.repository.private
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: grc
+      - run: bash scripts/test_mac_input.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-input
+          path: dist/mac-input
