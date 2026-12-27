@@ -298,7 +298,7 @@ impl Remote {
         json!({
             "blocked": host_blocked(),
             "viewer": viewer_exe().is_some(),
-            "permits": if cfg!(target_os = "macos") && host_blocked().is_none() { let p = permits(false); json!({"screen": p.screen, "input": p.input}) } else { Value::Null },
+            "permits": if cfg!(target_os = "macos") && host_blocked().is_none() { let p = permits(false); json!({"screen": p.screen, "input": p.input, "inputName": crate::admin::input_name()}) } else { Value::Null },
             "on": c.on,
             "viewOnly": c.view_only,
             "password": has_password(data),

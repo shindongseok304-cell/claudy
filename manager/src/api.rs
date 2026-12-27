@@ -717,6 +717,10 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             crate::admin::open(&arg_str(args, "id"))?;
             Ok(Value::Null)
         }
+        "admin.restart_claude" => {
+            crate::admin::restart_claude()?;
+            Ok(Value::Null)
+        }
         "tunnel.status" => Ok(tunnel_value(&lock(st))),
         "automation.status" => Ok(automation_value(&lock(st))),
         "isolation.close_all" => {
