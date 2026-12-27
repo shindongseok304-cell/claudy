@@ -310,7 +310,7 @@ input,.logbox,.cmd,.rowerr,.note{user-select:text;-webkit-user-select:text}
 /* 브라우저 단독 시험용 내장 예시 데이터. window.ipc 가 없을 때만 쓰인다. */
 window.__demo=(function(){
   const D={
-    rem:{blocked:null,viewer:true,on:false,viewOnly:false,password:false,running:false,session:false,error:'',open:[]},
+    rem:{permits:q.includes('mac')?{screen:false,input:true}:null,blocked:null,viewer:true,on:false,viewOnly:false,password:false,running:false,session:false,error:'',open:[]},
     term:{default:'Campbell',hosts:{'winpc':'Dracula'},custom:[],hostOpts:{},applied:'Windows Terminal',apply:'호스트마다 프로필을 만들어 둡니다'},
     hosts:[
       {name:'this-pc',kind:'local',shell:'powershell',claude:'C:\\Users\\user\\.local\\bin\\claude.exe',workdir:'C:\\Users\\user\\work',host:'',port:'',user:'',identity_file:'',accept_new_host_key:false,claude_permissions:''},
@@ -695,12 +695,14 @@ function sharePage(here){
   const R=S.rem;if(!R)return '';
   const t=here+' 화면 내주기';
   if(R.blocked)return grp(t,card(row('쓸 수 없음',esc(R.blocked),'')));
-  const need=!R.password;
+  const need=!R.password,p=R.permits;
+  /* Mac 은 사용자가 시스템 설정에서 두 가지를 허용해야 한다 */
+  const per=p?[['screen','화면 기록','이 Mac 의 화면을 읽습니다'],['input','손쉬운 사용','마우스와 키보드를 대신 움직입니다. macOS 27 에서는 이름이 「기기 제어 및 데이터 접근」 입니다']].map(x=>row('「'+x[1]+'」 권한',x[2],p[x[0]]?'<span class="sub">허용됨</span>':btn('sec','설정 열기','rempermit','data-v="'+x[0]+'"'))).join(''):'';
   const st=R.running?(R.session?'누군가 보고 있습니다':'켜져 있습니다. 접속을 기다립니다'):need?'먼저 비밀번호를 정하세요':'꺼져 있습니다';
   return grp(t,card(
     row('다른 PC 에서 보고 조작하기',st,tg('remOn',R.on))+
     row('보기만 허용','켜면 마우스, 키보드, 클립보드, 파일을 받지 않습니다',tg('remView',R.viewOnly))+
-    '<div class="row"><div class="lbl"><div class="t">원격 비밀번호</div><div class="d">'+(need?'10자 이상':'정해져 있습니다. 바꾸려면 새로 적으세요')+'</div></div><div class="rt"><input class="in" type="password" id="rempw" autocomplete="new-password" placeholder="10자 이상" style="width:170px"> '+btn('sec','저장','rempw')+'</div></div>'),
+    '<div class="row"><div class="lbl"><div class="t">원격 비밀번호</div><div class="d">'+(need?'10자 이상':'정해져 있습니다. 바꾸려면 새로 적으세요')+'</div></div><div class="rt"><input class="in" type="password" id="rempw" autocomplete="new-password" placeholder="10자 이상" style="width:170px"> '+btn('sec','저장','rempw')+'</div></div>'+per),
     S.remErr||R.error?'<span style="color:var(--del)">'+esc(S.remErr||R.error)+'</span>':'바깥 포트는 열지 않습니다. '+here+' 에 SSH 로 접속할 수 있는 PC 에서, 이 비밀번호를 알아야 볼 수 있습니다');
 }
 async function remSet(p){
@@ -795,6 +797,7 @@ async function modeAct(a,el){
     const n=selHost(false).h.name,c=!!el.dataset.c;S.mErr='';S.mBusy=c?'c':'r';render(true);
     try{S.rem=await call('remote.open',{name:n});if(c)await call('terminal.open',{name:n,claude:true})}catch(e){S.mErr=String(e.message||e)}
     S.mBusy='';if(S.tab==='modes'&&S.mv!=='files')render(true)}
+  else if(a==='rempermit'){try{S.rem=await call('remote.permit',{what:el.dataset.v})}catch(e){S.remErr=String(e.message||e)}render(true)}
   else if(a==='rempw'){const v=$('#rempw').value;if(!v){S.remErr='비밀번호를 적으세요';render(true);return}
     $('#rempw').value='';await remSet({password:v})}
   else if(a==='mfiles'){const n=selHost(false).h.name;S.mv='files';if(FS.host!==n)fsReset(n);render();if(!FS.l)fsLoad('l','');if(!FS.r)fsLoad('r','');fsPoll()}
@@ -1390,7 +1393,7 @@ document.addEventListener('click',async e=>{
    case 'tcred':S.tv='credits';render();break;
    case 'isoClose':{if(confirm('격리 실행 중인 프로그램을 모두 닫습니다. 저장하지 않은 작업은 사라집니다.')){try{await call('isolation.close_all')}catch(err){}await loadTunnel();render(true);flash()}break}
    case 'lk':await linkAct(el);break;
-   case 'mopen':case 'mremote':case 'rempw':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
+   case 'mopen':case 'mremote':case 'rempw':case 'rempermit':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
    case 'tg':{
      const k=el.dataset.k;
      if(k==='asRoot'){const F=S.F;await doSave();const hh=S.hosts.find(x=>x.name===F.orig);if(!hh)break;const r=await call('hosts.save',{original:hh.name,host:{run_as_root:!hh.run_as_root}});if(r.saved){S.hosts=r.hosts;render(true);flash()}}

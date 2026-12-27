@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "claudy"
-version = "0.1.57"
+version = "0.1.58"
 dependencies = [
  "base64",
  "chrono",

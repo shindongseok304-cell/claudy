@@ -1789,7 +1789,7 @@ async fn sh_run(script: &str, secs: u64) -> Result<String, String> {
 /// 서명 → 실행 중인 앱 종료 → 옛 앱은 ~/Claudy/_old_app 으로 → 새 앱 복사 → 뒤에서 다시 실행
 const MAC_MANAGER_SH: &str = r#"APP=$(find "$T" -maxdepth 3 -name Claudy.app -type d | head -1)
 [ -n "$APP" ] || { echo "릴리스에 설정 앱이 없다"; exit 3; }
-if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" "$APP" com.claudy.manager >/dev/null 2>&1 || true; else codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true; fi
+if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" "$APP" com.claudy.manager >/dev/null 2>&1 || true; elif ! kept "$APP"; then codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true; fi
 DST="$HOME/Applications/Claudy.app"; [ -d "$DST" ] || { [ -d /Applications/Claudy.app ] && DST=/Applications/Claudy.app; }
 mkdir -p "$(dirname "$DST")" "$HOME/Claudy/_old_app"
 osascript -e 'tell application id "com.claudy.manager" to quit' >/dev/null 2>&1 || true
@@ -1809,15 +1809,17 @@ async fn self_update_mac(v: &str, manager: bool) -> Result<String, String> {
     let ext = exe.parent().and_then(|p| p.parent()).ok_or("확장 폴더를 찾지 못했다")?.to_path_buf();
     let script = format!(
         r#"set -e
+# 배포본의 고정 서명은 그대로 둔다. 다시 서명하면 사용자가 켜 둔 macOS 권한이 풀린다
+kept() {{ codesign --verify "$1" 2>/dev/null && ! codesign -dvv "$1" 2>&1 | grep -q '^Signature=adhoc'; }}
 T=$(mktemp -d); cd "$T"
 curl -fsSL --proto =https --proto-redir =https --tlsv1.2 -o m.zip "https://github.com/{repo}/releases/download/v{ver}/Claudy_v{ver}_Mac.zip"
 echo "{sha}  m.zip" | shasum -a 256 -c - >/dev/null || {{ echo "받은 설치 파일이 판 목록과 다르다"; exit 5; }}
 unzip -q m.zip; mkdir mc; unzip -q "Claudy_v{ver}_Mac/claudy-{ver}-mac.mcpb" -d mc
-if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/claudy com.claudy.server >/dev/null 2>&1 && echo "로컬 인증서로 서명"; else codesign --force --sign - --identifier com.claudy.server mc/server/claudy && echo "ad-hoc 서명"; fi
+if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/claudy com.claudy.server >/dev/null 2>&1 && echo "로컬 인증서로 서명"; elif ! kept mc/server/claudy; then codesign --force --sign - --identifier com.claudy.server mc/server/claudy && echo "ad-hoc 서명"; fi
 E={ext}
 cp mc/server/claudy "$E/server/claudy.new"; mv -f "$E/server/claudy.new" "$E/server/claudy"
 cp mc/manifest.json "$E/manifest.json.new"; mv -f "$E/manifest.json.new" "$E/manifest.json"
-if [ -f mc/server/axbg ]; then chmod +x mc/server/axbg; if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/axbg com.claudy.axbg >/dev/null 2>&1; else codesign --force --sign - --identifier com.claudy.axbg mc/server/axbg; fi; cp mc/server/axbg "$E/server/axbg.new"; mv -f "$E/server/axbg.new" "$E/server/axbg"; fi
+if [ -f mc/server/axbg ]; then chmod +x mc/server/axbg; if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" mc/server/axbg com.claudy.axbg >/dev/null 2>&1; elif ! kept mc/server/axbg; then codesign --force --sign - --identifier com.claudy.axbg mc/server/axbg; fi; cp mc/server/axbg "$E/server/axbg.new"; mv -f "$E/server/axbg.new" "$E/server/axbg"; fi
 "$E/server/claudy" --version
 {mgr}rm -rf "$T""#,
         repo = RELEASE_REPO,
