@@ -138,7 +138,7 @@ pub fn claim_bundle() {
     const LS: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     let Some(me) = std::env::current_exe().ok().and_then(|p| p.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)) else { return };
     let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return };
-    for root in [home.join(".claudy/updates"), home.join("Claudy/_old_app")] {
+    for root in [home.join(".claudy/updates"), home.join("Claudy/_old_app"), home.join("Claudy/_old_app.noindex")] {
         for app in old_copies(&root, 4) {
             if app != me {
                 let _ = Command::new(LS).arg("-u").arg(&app).output();

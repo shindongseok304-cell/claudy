@@ -1824,15 +1824,17 @@ async fn sh_run(script: &str, secs: u64) -> Result<String, String> {
 
 /// macOS: 릴리스의 Mac 서버를 받아 로컬 서명(~/.claudy/sign/sign.sh 가 있으면)하고, 실행 중인 서버를 죽이지 않도록 새 이름으로 복사한 뒤 이름 바꾸기로 교체한다
 /// macOS 설정 앱 교체(self_update_mac 의 스크립트 안에서 $T 에 풀린 zip 을 쓴다).
-/// 서명 → 실행 중인 앱 종료 → 옛 앱은 ~/Claudy/_old_app 으로 → 새 앱 복사 → 뒤에서 다시 실행
+/// 서명 → 실행 중인 앱 종료 → 옛 앱은 ~/Claudy/_old_app.noindex 로 → 새 앱 복사 → 뒤에서 다시 실행
 const MAC_MANAGER_SH: &str = r#"APP=$(find "$T" -maxdepth 3 -name Claudy.app -type d | head -1)
 [ -n "$APP" ] || { echo "릴리스에 설정 앱이 없다"; exit 3; }
 if [ -x "$HOME/.claudy/sign/sign.sh" ]; then "$HOME/.claudy/sign/sign.sh" "$APP" com.claudy.manager >/dev/null 2>&1 || true; elif ! kept "$APP"; then codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true; fi
 DST="$HOME/Applications/Claudy.app"; [ -d "$DST" ] || { [ -d /Applications/Claudy.app ] && DST=/Applications/Claudy.app; }
-mkdir -p "$(dirname "$DST")" "$HOME/Claudy/_old_app"
+# 옛 앱이 Spotlight 검색에 함께 나오지 않게 이름이 .noindex 로 끝나는 폴더에 둔다
+OA="$HOME/Claudy/_old_app"; [ -d "$OA" ] && [ ! -L "$OA" ] && [ ! -e "$OA.noindex" ] && mv "$OA" "$OA.noindex"
+mkdir -p "$(dirname "$DST")" "$OA.noindex"
 osascript -e 'tell application id "com.claudy.manager" to quit' >/dev/null 2>&1 || true
 sleep 2; pkill -f "Claudy.app/Contents/MacOS/Claudy" >/dev/null 2>&1 || true
-[ -d "$DST" ] && mv "$DST" "$HOME/Claudy/_old_app/Claudy_$(date +%Y%m%d-%H%M%S).app"
+[ -d "$DST" ] && mv "$DST" "$OA.noindex/Claudy_$(date +%Y%m%d-%H%M%S).app"
 ditto "$APP" "$DST"
 open -g "$DST"
 echo "설정 앱 $(defaults read "$DST/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null) 교체·실행"
