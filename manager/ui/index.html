@@ -688,7 +688,7 @@ async function admPoll(){
 function adminPage(){
   const A=S.adm,on=!!S.beh.adminMode,here=MAC?'이 Mac':'이 PC';
   let h=grp('',card(row('관리자 모드',on?'켜져 있습니다':'꺼져 있습니다',tg('adminMode',on))),
-    '켜면 로그인 시 실행, 자동 업데이트'+(MAC||LINUX?'':', 한글 접근 허용 창 자동 승인')+'을 함께 켜고, 아래 권한을 차례로 켜도록 안내합니다. 끄면 원래 값으로 돌아갑니다. '+here+' 에만 해당하며 Claude 의 도구나 원격 접속에는 이 모드를 켜는 기능이 없습니다');
+    '켜면 로그인 시 실행, 자동 업데이트'+(MAC||LINUX?'를':', 한글 접근 허용 창 자동 승인을')+' 함께 켜고, 아래 권한을 차례로 켜도록 안내합니다. 끄면 원래 값으로 돌아갑니다. '+here+' 에만 해당하며 Claude 의 도구나 원격 접속에는 이 모드를 켜는 기능이 없습니다');
   if(!A)return h+grp('',card(emptyBox('확인 중…')));
   const left=A.items.filter(x=>x.state==='no').length,first=A.items.findIndex(x=>x.state==='no');
   const openable=!LINUX;
