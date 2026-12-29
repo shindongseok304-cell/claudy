@@ -29,6 +29,8 @@ pub const PROVIDERS: [&str; 2] = ["google", "naver"];
 
 /// 받는 쪽이 내줄 수 있는 서비스 이름. 이 밖의 이름은 거절한다
 pub const SERVICES: [&str; 3] = ["ssh", "rdp", "desk"];
+/// 나가는 통로로 붙을 수 있는 서비스. 휴대폰 조작(phone)은 휴대폰만 내준다
+pub const REACH: [&str; 4] = ["ssh", "rdp", "desk", crate::phone::SERVICE];
 const PORT_BASE: u16 = 47100;
 
 pub const SECRET_DEVICE_KEY: &str = "device_key";
@@ -197,7 +199,7 @@ impl Peers {
         }
         let mut used = self.used_ports();
         let mut ports = BTreeMap::new();
-        for s in SERVICES {
+        for s in REACH {
             let mut p = PORT_BASE;
             while used.contains(&p) {
                 p += 1;

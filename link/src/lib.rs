@@ -11,6 +11,7 @@ pub mod httpmini;
 pub mod idp;
 pub mod noise;
 pub mod oauth;
+pub mod phone;
 pub mod proto;
 pub mod relay;
 pub mod secret;

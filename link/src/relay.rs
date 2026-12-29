@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::idp::{Identity, Verifier, verify_any};
-use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
+use crate::proto::{DeviceInfo, FromRelay, Join, KEEP, ToRelay};
 use crate::util;
 
 type WsS = WebSocketStream<TcpStream>;
@@ -41,10 +41,17 @@ impl RelayOpts {
     }
 }
 
+/// 이어 붙기 표가 듣는 기간. 늘려 주지 않는다
+const KEEP_SECS: u64 = 90 * 24 * 3600;
+/// 표로 들어온 연결을 다시 확인하는 간격
+const KEEP_CHECK: u64 = 3600;
+
 struct Dev {
     name: String,
     last_seen: u64,
     offers: Vec<String>,
+    /// 이어 붙기 표의 (해시, 끝나는 때). 표 자체는 두지 않는다
+    keep: Option<(String, u64)>,
     /// 접속 중이면 (연결 번호, 보내는 통)
     live: Option<(u64, mpsc::UnboundedSender<FromRelay>)>,
 }
@@ -77,6 +84,8 @@ struct SavedDev {
     public: String,
     name: String,
     last_seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep: Option<(String, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -105,7 +114,7 @@ impl Shared {
         for (k, a) in saved {
             let acc = g.accounts.entry(k).or_default();
             for d in a.devices {
-                acc.devices.insert(d.public, Dev { name: d.name, last_seen: d.last_seen, offers: Vec::new(), live: None });
+                acc.devices.insert(d.public, Dev { name: d.name, last_seen: d.last_seen, offers: Vec::new(), keep: d.keep, live: None });
             }
             acc.revoked.extend(a.revoked);
         }
@@ -118,7 +127,7 @@ impl Shared {
             g.accounts
                 .iter()
                 .map(|(k, a)| {
-                    let devices = a.devices.iter().map(|(p, d)| SavedDev { public: p.clone(), name: d.name.clone(), last_seen: d.last_seen }).collect();
+                    let devices = a.devices.iter().map(|(p, d)| SavedDev { public: p.clone(), name: d.name.clone(), last_seen: d.last_seen, keep: d.keep.clone() }).collect();
                     (k.clone(), SavedAccount { devices, revoked: a.revoked.iter().cloned().collect() })
                 })
                 .collect()
@@ -139,7 +148,7 @@ fn clean_name(s: &str) -> String {
 }
 
 fn clean_offers(v: &[String]) -> Vec<String> {
-    v.iter().filter(|s| crate::store::SERVICES.contains(&s.as_str())).cloned().collect()
+    v.iter().filter(|s| crate::store::REACH.contains(&s.as_str())).cloned().collect()
 }
 
 fn valid_public(p: &str) -> bool {
@@ -167,11 +176,25 @@ async fn send(tx: &mut futures_util::stream::SplitSink<WsS, Message>, m: &FromRe
     tx.send(Message::text(serde_json::to_string(m).unwrap_or_default())).await.is_ok()
 }
 
+fn keep_hash(t: &str) -> String {
+    util::sha256(&[b"claudy-link keep\n", t.as_bytes()]).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 표로 들어온 기기의 (계정 열쇠, 다시 확인할 때). 표는 그것을 받은 기기 키에서만 듣는다
+fn by_keep(sh: &Shared, token: &str, public: &str) -> Option<(String, u64)> {
+    let (h, now) = (keep_hash(token), util::now_secs());
+    let g = sh.lock();
+    g.accounts.iter().find_map(|(k, a)| {
+        let (want, until) = a.devices.get(public)?.keep.as_ref()?;
+        (*want == h && *until > now).then(|| (k.clone(), (*until).min(now + KEEP_CHECK)))
+    })
+}
+
 async fn control(ws: WsS, sh: Arc<Shared>) {
     let (mut tx, mut rx) = ws.split();
     let first = tokio::time::timeout(Duration::from_secs(10), rx.next()).await;
     let Ok(Some(Ok(Message::Text(t)))) = first else { return };
-    let Ok(ToRelay::Hello { v, token, public, name, offers }) = serde_json::from_str::<ToRelay>(t.as_str()) else {
+    let Ok(ToRelay::Hello { v, token, public, name, offers, keep }) = serde_json::from_str::<ToRelay>(t.as_str()) else {
         send(&mut tx, &FromRelay::Error { msg: "첫 메시지가 올바르지 않습니다".into() }).await;
         return;
     };
@@ -179,16 +202,24 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
         send(&mut tx, &FromRelay::Error { msg: "판이 맞지 않거나 기기 키가 올바르지 않습니다".into() }).await;
         return;
     }
-    let sh2 = sh.clone();
-    let id = match tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await {
-        Ok(Ok(id)) => id,
-        Ok(Err(e)) => {
-            send(&mut tx, &FromRelay::Error { msg: e }).await;
+    let (key, email, mut exp, keep) = if token.starts_with(KEEP) {
+        let Some((key, exp)) = by_keep(&sh, &token, &public) else {
+            send(&mut tx, &FromRelay::KeepBad).await;
             return;
+        };
+        // 전자우편은 보관하지 않으므로 줄 수 없다. 기기가 전에 받은 것을 쓴다
+        (key, String::new(), exp, String::new())
+    } else {
+        let sh2 = sh.clone();
+        match tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await {
+            Ok(Ok(id)) => (account_key(&id), id.email.clone(), id.exp, if keep { format!("{KEEP}{}", util::rand_token()) } else { String::new() }),
+            Ok(Err(e)) => {
+                send(&mut tx, &FromRelay::Error { msg: e }).await;
+                return;
+            }
+            Err(_) => return,
         }
-        Err(_) => return,
     };
-    let key = account_key(&id);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FromRelay>();
     let registered = {
         let mut g = sh.lock();
@@ -201,9 +232,11 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
         } else if !acc.devices.contains_key(&public) && acc.devices.len() >= max {
             Err(FromRelay::Error { msg: format!("한 계정에 기기는 {max}대까지입니다. 쓰지 않는 기기를 등록 해제하세요") })
         } else {
+            let old = acc.devices.get(&public).and_then(|d| d.keep.clone());
+            let kept = if keep.is_empty() { old } else { Some((keep_hash(&keep), util::now_secs() + KEEP_SECS)) };
             acc.devices.insert(
                 public.clone(),
-                Dev { name: clean_name(&name), last_seen: util::now_secs(), offers: clean_offers(&offers), live: Some((conn, out_tx)) },
+                Dev { name: clean_name(&name), last_seen: util::now_secs(), offers: clean_offers(&offers), keep: kept, live: Some((conn, out_tx)) },
             );
             let devices = list(acc);
             broadcast(acc);
@@ -219,8 +252,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
     };
     sh.save();
     eprintln!("relay: 기기 접속 계정 {} 기기 {}", &key[..8], util::fingerprint(&public));
-    let mut exp = id.exp;
-    if !send(&mut tx, &FromRelay::Welcome { email: id.email.clone(), exp, devices }).await {
+    if !send(&mut tx, &FromRelay::Welcome { email, exp, devices, keep }).await {
         exp = 0;
     }
     while exp != 0 {
@@ -251,6 +283,13 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
                             break;
                         }
                     }
+                    ToRelay::Auth { token } if token.starts_with(KEEP) => match by_keep(&sh, &token, &public) {
+                        Some((k, e)) if k == key => exp = e,
+                        _ => {
+                            send(&mut tx, &FromRelay::KeepBad).await;
+                            break;
+                        }
+                    },
                     ToRelay::Auth { token } => {
                         let sh2 = sh.clone();
                         let r = tokio::task::spawn_blocking(move || verify_any(&sh2.opts.verifiers, &token)).await;

@@ -18,9 +18,10 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::noise;
+use crate::phone;
 use crate::oauth::{self, Provider, RefreshError};
 use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
-use crate::store::{Peers, SERVICES, Settings, Store};
+use crate::store::{Peers, REACH, SERVICES, Settings, Store};
 use crate::util;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -79,6 +80,8 @@ struct Ctx {
     public: String,
     relay: String,
     conn_tx: mpsc::UnboundedSender<ConnReq>,
+    /// 휴대폰 조작 통로를 쓸 프로그램이 내야 하는 열쇠
+    phone_key: String,
 }
 
 enum End {
@@ -200,6 +203,7 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
     }
     let (private, public) = store.device_key()?;
     store.log(&format!("실행기 시작 기기 {}", util::fingerprint(&public)));
+    let phone_key = phone::make_key(&store.dir)?;
     let mut backoff = 2u64;
     let mut relogin = false;
     loop {
@@ -278,7 +282,7 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
             }
         };
         let (conn_tx, conn_rx) = mpsc::unbounded_channel::<ConnReq>();
-        let ctx = Arc::new(Ctx { store: store.clone(), private: private.clone(), public: public.clone(), relay: s.relay(), conn_tx });
+        let ctx = Arc::new(Ctx { store: store.clone(), private: private.clone(), public: public.clone(), relay: s.relay(), conn_tx, phone_key: phone_key.clone() });
         match session(ctx, s.clone(), p, rt, id_token, conn_rx, &mut stop).await {
             End::Stop => break,
             End::Revoked => {
@@ -326,7 +330,7 @@ impl Session {
         let mut want: HashMap<(String, String), u16> = HashMap::new();
         for p in &peers.peers {
             for (svc, port) in &p.ports {
-                if SERVICES.contains(&svc.as_str()) {
+                if REACH.contains(&svc.as_str()) {
                     want.insert((p.public.clone(), svc.clone()), *port);
                 }
             }
@@ -376,7 +380,7 @@ async fn session(
         return End::Changed;
     }
     settings = fresh;
-    let hello = ToRelay::Hello { v: crate::PROTOCOL, token: id_token.clone(), public: ctx.public.clone(), name: settings.name(), offers: settings.offers() };
+    let hello = ToRelay::Hello { v: crate::PROTOCOL, token: id_token.clone(), public: ctx.public.clone(), name: settings.name(), offers: settings.offers(), keep: false };
     if tx.send(Message::text(serde_json::to_string(&hello).unwrap_or_default())).await.is_err() {
         return End::Reconnect("중개 서버에 보내지 못했습니다".into());
     }
@@ -439,6 +443,7 @@ async fn session(
                             let _ = r.send(Err(msg));
                         }
                     }
+                    FromRelay::KeepBad => {}
                     FromRelay::Revoked => break End::Revoked,
                     FromRelay::Error { msg } => break End::Reconnect(msg),
                     FromRelay::Pong => {}
@@ -543,8 +548,11 @@ async fn open_data(ctx: &Ctx, ch: &ChanInfo) -> Result<noise::Ws, String> {
     Ok(ws)
 }
 
-async fn outgoing(ctx: &Ctx, tcp: TcpStream, peer: &str, service: &str) -> Result<(), String> {
+async fn outgoing(ctx: &Ctx, mut tcp: TcpStream, peer: &str, service: &str) -> Result<(), String> {
     let _ = tcp.set_nodelay(true);
+    if service == phone::SERVICE && !phone::check_key(&mut tcp, &ctx.phone_key).await {
+        return Err("열쇠 없이 휴대폰 조작 통로에 붙으려 함".into());
+    }
     let (rtx, rrx) = oneshot::channel();
     ctx.conn_tx.send((peer.to_string(), rtx)).map_err(|_| "실행기가 중개 서버에 붙어 있지 않습니다".to_string())?;
     let ch = tokio::time::timeout(Duration::from_secs(15), rrx)
