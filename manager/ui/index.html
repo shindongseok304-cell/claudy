@@ -667,7 +667,8 @@ function linkPage(){
   HELP.push(['같은 계정의 기기','다른 PC의 Claudy에서 같은 계정으로 로그인하면 나옵니다. 구글과 네이버는 서로 다른 계정으로 봅니다. 두 PC가 서로 승인해야 연결됩니다. 등록 해제한 기기는 다시 들어올 수 없습니다.']);
   h+=grp('연결 설정',card(
      row('중개 서버',Q('기기끼리 서로를 찾는 곳입니다. 주고받는 내용은 보지 못합니다.'),'<input class="in" id="lkrelay" style="width:260px;font-family:var(--mono);font-size:12px" value="'+esc(L.relay||'')+'" placeholder="wss://…" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','relay'))+
-     [['google','구글'],['naver','네이버']].map(p=>row(p[1]+' 클라이언트 ID',Q(p[0]==='naver'?'네이버 개발자센터의 Callback URL에는 http://127.0.0.1:47099/callback 을 적습니다.':''),'<input class="in" id="lkcid-'+p[0]+'" style="width:220px;font-family:var(--mono);font-size:12px" placeholder="바꿀 때만 입력" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','cid','data-p="'+p[0]+'"'))+
+     row('로그인 앱 직접 등록',Q('보통은 쓸 일이 없습니다. 직접 만든 구글·네이버 로그인 앱을 쓸 때만 켭니다.'),'<button class="tg'+(S.lkOwn?' on':'')+'" data-a="lk" data-k="own" role="switch" aria-checked="'+!!S.lkOwn+'"></button>')+
+     (S.lkOwn?[['google','구글'],['naver','네이버']]:[]).map(p=>row(p[1]+' 클라이언트 ID',Q(p[0]==='naver'?'네이버 개발자센터의 Callback URL에는 http://127.0.0.1:47099/callback 을 적습니다.':''),'<input class="in" id="lkcid-'+p[0]+'" style="width:220px;font-family:var(--mono);font-size:12px" placeholder="바꿀 때만 입력" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','cid','data-p="'+p[0]+'"'))+
        row(p[1]+' 보안 값',Q((p[0]==='naver'?'비워 두어도 됩니다. ':'')+'이 PC에만 저장하고 화면에 다시 보이지 않습니다.'),'<input class="in" id="lksec-'+p[0]+'" type="password" style="width:220px" placeholder="바꿀 때만 입력" autocomplete="off"> '+lkBtn('sec','저장','secret','data-p="'+p[0]+'"'))).join('')+
      ((L.log||[]).length?'<div class="row startup"><div class="logbox">'+esc(L.log.slice().reverse().join('\n'))+'</div></div>':'')));
   return h;
@@ -677,6 +678,7 @@ async function linkAct(el){
   try{
     if(k==='login'){S.lkBusy='login';render(true);try{S.lk=await call('link.login',{provider:el.dataset.p})}finally{S.lkBusy=null}}
     else if(k==='logout')S.lk=await call('link.logout');
+    else if(k==='own')S.lkOwn=!S.lkOwn;
     else if(k==='accept'){if(!L.accept_incoming&&!await sure('원격 접속을 받을까요?','승인한 기기가 이 PC에 들어올 수 있습니다.','받기'))return;S.lk=await call('link.accept',{on:!L.accept_incoming})}
     else if(k==='svc')S.lk=await call('link.service',{name:'ssh',port:$('#lkssh').value.trim()});
     else if(k==='rdpsvc')S.lk=await call('link.service',{name:'rdp',port:(L.services||{}).rdp?'off':'3389'});
