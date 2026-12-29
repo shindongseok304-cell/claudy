@@ -107,6 +107,23 @@ impl Default for Settings {
     }
 }
 
+/// 이 컴퓨터의 이름. macOS 는 공유 설정의 이름, Linux 는 /etc/hostname, Windows 는 COMPUTERNAME
+fn computer_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let own = if cfg!(target_os = "macos") {
+            std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        } else if cfg!(windows) {
+            std::env::var("COMPUTERNAME").ok()
+        } else {
+            std::fs::read_to_string("/etc/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok())
+        };
+        let n: String = own.unwrap_or_default().trim().chars().take(40).collect();
+        if n.is_empty() { "PC".into() } else { n }
+    })
+    .clone()
+}
+
 impl Settings {
     pub fn relay(&self) -> String {
         if !self.relay_url.trim().is_empty() {
@@ -145,7 +162,7 @@ impl Settings {
         if !n.is_empty() {
             return n.chars().take(40).collect();
         }
-        std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "PC".into())
+        computer_name()
     }
 
     /// 내줄 서비스 중 이름이 올바른 것만
@@ -356,6 +373,14 @@ mod tests {
 
     fn tmp() -> Store {
         Store::open(Some(std::env::temp_dir().join(format!("claudy-link-store-{}", util::rand_token()))), true)
+    }
+
+    #[test]
+    fn name_falls_back_to_the_computer() {
+        let n = Settings::default().name();
+        println!("{n}");
+        assert!(!n.is_empty() && !n.contains('\n'));
+        assert_eq!(Settings { device_name: " 집 ".into(), ..Settings::default() }.name(), "집");
     }
 
     #[test]
