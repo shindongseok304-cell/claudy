@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-const PIECE: usize = 1 << 20;
+/// 휴대폰의 느린 통신에서도 한 조각이 제한 시간 안에 끝날 크기
+const PIECE: usize = 256 << 10;
+/// 파일을 보내다 끊기면 이 동안 다시 이어 본다
+const RETRY: Duration = Duration::from_secs(120);
 const MAX: usize = 16 << 20;
 /// phone_put 으로 보낼 수 있는 가장 큰 파일
 const MAX_FILE: u64 = 2 << 30;
@@ -65,6 +68,9 @@ fn pick(d: &Path, name: Option<&str>) -> Result<(String, u16), String> {
 pub struct Phone {
     s: TcpStream,
     pub name: String,
+    dir: std::path::PathBuf,
+    /// 휴대폰이 거절한 것이 아니라 통로가 끊겼다
+    lost: bool,
 }
 
 impl Phone {
@@ -78,11 +84,18 @@ impl Phone {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.map_err(|_| "휴대폰 통로가 닫혀 있습니다. Claudy 설정 앱이 켜져 있는지 확인하세요")?;
         let _ = s.set_nodelay(true);
         s.write_all(format!("{key}\n").as_bytes()).await.map_err(|e| e.to_string())?;
-        Ok(Phone { s, name })
+        Ok(Phone { s, name, dir: d.to_path_buf(), lost: false })
     }
 
     pub async fn ask(&mut self, q: &Value, body: &[u8]) -> Result<(Value, Vec<u8>), String> {
-        tokio::time::timeout(Duration::from_secs(50), self.talk(q, body)).await.map_err(|_| "휴대폰이 답하지 않습니다")?
+        self.lost = true;
+        let r = tokio::time::timeout(Duration::from_secs(50), self.talk(q, body)).await.map_err(|_| "휴대폰이 답하지 않습니다")?;
+        self.lost = r.is_err();
+        let (v, body) = r?;
+        if v["ok"] != true {
+            return Err(v["err"].as_str().unwrap_or("휴대폰이 거절했습니다").into());
+        }
+        Ok((v, body))
     }
 
     async fn talk(&mut self, q: &Value, body: &[u8]) -> Result<(Value, Vec<u8>), String> {
@@ -102,10 +115,22 @@ impl Phone {
         self.s.read_exact(&mut json).await.map_err(gone)?;
         self.s.read_exact(&mut body).await.map_err(gone)?;
         let v: Value = serde_json::from_slice(&json).map_err(|_| "휴대폰의 답을 읽지 못했습니다")?;
-        if v["ok"] != true {
-            return Err(v["err"].as_str().unwrap_or("휴대폰이 거절했습니다").into());
-        }
         Ok((v, body))
+    }
+
+    /// 끊긴 통로를 다시 연다. 이 조각을 시작한 지 RETRY 가 지나면 그만둔다
+    async fn reopen(&mut self, since: tokio::time::Instant, mut why: String) -> Result<(), String> {
+        while since.elapsed() < RETRY {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            match Self::open_in(&self.dir.clone(), Some(&self.name.clone())).await {
+                Ok(p) => {
+                    *self = p;
+                    return Ok(());
+                }
+                Err(e) => why = e,
+            }
+        }
+        Err(format!("파일을 보내다 끊겼습니다: {why}"))
     }
 
     /// 파일을 휴대폰의 다운로드 폴더에 넣는다. update 면 휴대폰의 Claudy 가 자기 새 판으로 설치한다
@@ -127,7 +152,16 @@ impl Phone {
                 }
             }
             let last = n < PIECE;
-            let (v, _) = self.ask(&json!({ "op": "put", "id": id, "name": name, "at": at, "last": last, "use": if update { "update" } else { "" } }), &buf[..n]).await?;
+            let q = json!({ "op": "put", "id": id, "name": name, "at": at, "last": last, "use": if update { "update" } else { "" } });
+            let since = tokio::time::Instant::now();
+            let v = loop {
+                match self.ask(&q, &buf[..n]).await {
+                    Ok((v, _)) => break v,
+                    // 이동 중에는 통신이 자주 끊긴다. 같은 조각부터 잇는다. 마지막 조각은 이미 처리됐을 수 있어 되풀이하지 않는다
+                    Err(e) if self.lost && at > 0 && !last => self.reopen(since, e).await?,
+                    Err(e) => return Err(e),
+                }
+            };
             at += n as u64;
             if last {
                 return Ok(v);
@@ -168,30 +202,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_is_sent_in_ordered_pieces() {
+    async fn file_is_sent_in_ordered_pieces_and_resumes() {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let d = room(json!([{"name": "폰", "online": true, "trusted": true, "offers": ["phone"], "ports": {"phone": port}}]));
         let far = tokio::spawn(async move {
-            let (mut s, _) = l.accept().await.unwrap();
-            let mut k = [0; 3];
-            s.read_exact(&mut k).await.unwrap();
-            assert_eq!(&k, b"k1\n");
-            let mut got = Vec::new();
-            loop {
-                let (j, b) = (s.read_u32().await.unwrap() as usize, s.read_u32().await.unwrap() as usize);
-                let (mut q, mut body) = (vec![0; j], vec![0; b]);
-                s.read_exact(&mut q).await.unwrap();
-                s.read_exact(&mut body).await.unwrap();
-                let q: Value = serde_json::from_slice(&q).unwrap();
-                assert_eq!(q["at"], got.len());
-                got.extend(body);
-                let a = br#"{"ok":true}"#;
-                s.write_u32(a.len() as u32).await.unwrap();
-                s.write_u32(0).await.unwrap();
-                s.write_all(a).await.unwrap();
-                if q["last"] == true {
-                    return got;
+            let (mut got, mut cut) = (Vec::new(), false);
+            'line: loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut k = [0; 3];
+                s.read_exact(&mut k).await.unwrap();
+                assert_eq!(&k, b"k1\n");
+                loop {
+                    let (j, b) = (s.read_u32().await.unwrap() as usize, s.read_u32().await.unwrap() as usize);
+                    let (mut q, mut body) = (vec![0; j], vec![0; b]);
+                    s.read_exact(&mut q).await.unwrap();
+                    s.read_exact(&mut body).await.unwrap();
+                    let q: Value = serde_json::from_slice(&q).unwrap();
+                    let at = q["at"].as_u64().unwrap() as usize;
+                    assert!(at <= got.len());
+                    got.truncate(at);
+                    got.extend(body);
+                    // 두 번째 조각은 받고도 답하기 전에 끊긴다
+                    if at == PIECE && !cut {
+                        cut = true;
+                        continue 'line;
+                    }
+                    let a = br#"{"ok":true}"#;
+                    s.write_u32(a.len() as u32).await.unwrap();
+                    s.write_u32(0).await.unwrap();
+                    s.write_all(a).await.unwrap();
+                    if q["last"] == true {
+                        assert!(cut);
+                        return got;
+                    }
                 }
             }
         });
