@@ -121,6 +121,7 @@ impl AppState {
         self.hosts_mtime = mtime(&path);
         match model::load(&path) {
             Ok(Some(m)) => {
+                crate::routes::write(&self.dd.dir, &m.hosts);
                 self.model = Some(m);
                 self.load_error = None;
             }
@@ -140,6 +141,7 @@ impl AppState {
         model::save_with(&path, &m, !self.backed_up)?;
         self.backed_up = true;
         self.hosts_mtime = mtime(&path);
+        crate::routes::write(&self.dd.dir, &m.hosts);
         self.model = Some(m);
         if self.behavior.tunnel_enabled {
             self.apply_tunnel();

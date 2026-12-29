@@ -15,6 +15,8 @@ pub mod phone;
 pub mod proto;
 pub mod relay;
 pub mod secret;
+#[cfg(feature = "shell")]
+pub mod shell;
 pub mod store;
 pub mod util;
 

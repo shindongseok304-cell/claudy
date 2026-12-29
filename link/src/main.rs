@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use claudy_link::agent::{self, Command, Status, StatusDevice};
 use claudy_link::idp::{self, MockOpts, Verifier};
 use claudy_link::relay::{self, RelayOpts};
-use claudy_link::store::{self, SERVICES, Store};
+use claudy_link::store::{self, SERVICES, SHELL, Store};
 use claudy_link::{oauth, util};
 
 const HELP: &str = "claudy-link — Claudy 기기 연결
@@ -20,7 +20,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   remove <확인번호|지문>    이 PC 의 승인 취소
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
-  service <이름> <포트|off> 받을 때 내줄 서비스(ssh, rdp, desk)
+  service <이름> <포트|off> 받을 때 내줄 서비스(shell, ssh, rdp, desk)
   prepare                  쓸 수 있는 로그인 서비스를 확인한다
   set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
   set-client-secret [naver] 구글(또는 네이버) 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
@@ -222,6 +222,10 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 "off" => false,
                 _ => return Err("accept on 또는 accept off".into()),
             };
+            // 승인한 기기에는 비밀번호를 묻지 않고 터미널과 파일을 내준다. 따로 끌 수 있다
+            if s.accept_incoming {
+                s.services.insert(SHELL.into(), 0);
+            }
             store.save_settings(&s)?;
             store.log(&format!("원격 접속 받기 {}", if s.accept_incoming { "켬" } else { "끔" }));
             println!("원격 접속 받기를 {}.", if s.accept_incoming { "켰습니다" } else { "껐습니다" });

@@ -559,14 +559,34 @@ fn claude_ps(h: &Host) -> String {
     s
 }
 
+/// 접속 후 명령을 실행하고 셸로 남는 원격 명령. 없으면 빈 글(그냥 셸)
+pub fn startup_command(h: &Host) -> String {
+    let up = startup_lines(h);
+    if up.is_empty() {
+        String::new()
+    } else if h.remote_windows() {
+        format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&up.join("\n")))
+    } else {
+        format!("{}\nexec \"${{SHELL:-/bin/sh}}\" -l", up.join(" &&\n"))
+    }
+}
+
+/// 그 PC 에서 실행할 Claude Code 명령. 작업 폴더, 접속 후 명령, 권한 설정이 들어 있다
+pub fn claude_remote(h: &Host) -> String {
+    if h.remote_windows() || (h.kind.trim() != "ssh" && cfg!(windows)) {
+        format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&claude_ps(h)))
+    } else {
+        claude_sh_line(h)
+    }
+}
+
 /// 호스트에서 Claude Code 를 대화형으로 여는 명령줄. ssh 는 화면이 있는 접속(-t)으로 연다
 pub fn claude_command_line(h: &Host, o: &HostOpts) -> String {
-    let ps = |h: &Host| format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&claude_ps(h)));
+    let remote = claude_remote(h);
     if h.kind.trim() != "ssh" {
-        return if cfg!(windows) { ps(h) } else { claude_sh_line(h) };
+        return remote;
     }
     let base = command_line_with(h, o);
-    let remote = if h.remote_windows() { ps(h) } else { claude_sh_line(h) };
     let remote = if cfg!(windows) { quote(&remote) } else { crate::proc::sh_quote(&remote) };
     format!("ssh -t{} {remote}", base.strip_prefix("ssh").unwrap_or(&base))
 }

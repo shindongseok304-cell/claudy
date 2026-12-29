@@ -28,7 +28,9 @@ pub const LOGIN_URL: &str = "https://genealogypost.com/wp-content/uploads/claudy
 pub const PROVIDERS: [&str; 2] = ["google", "naver"];
 
 /// 받는 쪽이 내줄 수 있는 서비스 이름. 이 밖의 이름은 거절한다
-pub const SERVICES: [&str; 3] = ["ssh", "rdp", "desk"];
+pub const SERVICES: [&str; 4] = ["ssh", "rdp", "desk", SHELL];
+/// 비밀번호 없이 터미널과 파일을 내주는 서비스. 승인한 휴대기기가 쓴다
+pub const SHELL: &str = "shell";
 /// 나가는 통로로 붙을 수 있는 서비스. 휴대폰 조작(phone)은 휴대폰만 내준다
 pub const REACH: [&str; 4] = ["ssh", "rdp", "desk", crate::phone::SERVICE];
 const PORT_BASE: u16 = 47100;

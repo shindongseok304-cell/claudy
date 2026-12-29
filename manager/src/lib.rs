@@ -18,6 +18,7 @@ pub mod model;
 pub mod paths;
 pub mod proc;
 pub mod remote;
+pub mod routes;
 pub mod settings;
 pub mod sys;
 pub mod terminal;
@@ -62,7 +63,7 @@ mod version_tests {
             }
         }
         if let (Some(k), Some(x)) = (read("mobile/android/app/build.gradle.kts"), read("mobile/ios/Claudy.xcodeproj/project.pbxproj")) {
-            assert!(k.contains(&format!("versionName = \"{}\"", super::VERSION)));
+            assert!(k.lines().any(|l| l.trim().starts_with("versionName = ") && l.contains(&format!("\"{}\"", super::VERSION))));
             assert_eq!(x.matches(&format!("MARKETING_VERSION = {};", super::VERSION)).count(), 2);
         }
         assert_eq!(super::server_version(), super::VERSION);
