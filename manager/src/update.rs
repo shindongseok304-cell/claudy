@@ -568,6 +568,7 @@ fn decide(auto: bool, ver: &str, s: &Value, quiet: bool, t: u64) -> Step {
 
 /// 설정 앱이 켜져 있는 동안 새 판을 살핀다
 pub fn spawn(st: Shared, tell: impl Fn(Note) + Send + 'static) {
+    crate::api::spawn_link_hosts(st.clone());
     if cfg!(debug_assertions) && std::env::var("CLAUDY_TEST_FEED").is_err() {
         return;
     }

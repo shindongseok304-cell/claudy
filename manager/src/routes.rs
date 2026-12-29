@@ -15,7 +15,7 @@ fn only_passes(h: &Host, hosts: &[Host]) -> bool {
 
 pub fn value(hosts: &[Host], cfg: &Value) -> Value {
     let mut l = Vec::new();
-    for h in hosts.iter().filter(|h| !only_passes(h, hosts)) {
+    for h in hosts.iter().filter(|h| !only_passes(h, hosts) && h.link().is_none()) {
         let h = h.clone().with_jump(hosts);
         let ssh = h.kind.trim() == "ssh";
         // 설정이 덜 된 PC 는 넣지 않는다
@@ -29,6 +29,8 @@ pub fn value(hosts: &[Host], cfg: &Value) -> Value {
             "args": if ssh { crate::files::conn_args(&h, &terminal::opts_for(cfg, &h.name), "-p") } else { Vec::new() },
             "shell": if ssh { terminal::startup_command(&h) } else { String::new() },
             "claude": terminal::claude_remote(&h),
+            "bin": if ssh { h.claude.trim().to_string() } else { crate::proc::resolve_local(if h.claude.trim().is_empty() { "claude" } else { h.claude.trim() }) },
+            "before": if ssh && !h.remote_windows() { terminal::startup_lines(&h).join(" &&\n") } else { String::new() },
         }));
     }
     json!(l)

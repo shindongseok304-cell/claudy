@@ -66,6 +66,10 @@ pub struct Route {
     pub shell: String,
     /// Claude Code 를 여는 명령
     pub claude: String,
+    /// Claude Code 실행 파일
+    pub bin: String,
+    /// 화면 없이 실행하는 명령보다 먼저 할 명령(접속 후 명령). 실패하면 본 명령을 하지 않는다
+    pub before: String,
 }
 
 pub fn routes(dir: &Path) -> Vec<Route> {
@@ -174,7 +178,20 @@ impl Handler for Guest {
         self.start(id, None, session)
     }
     async fn exec_request(&mut self, id: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
-        self.start(id, Some(String::from_utf8_lossy(data).into_owned()), session)
+        let command = String::from_utf8_lossy(data).into_owned();
+        if self.size.contains_key(&id) {
+            return self.start(id, Some(command), session);
+        }
+        // 화면 없이 부른 명령. PC 의 Claudy 와 scp 가 쓴다
+        let Some(ch) = self.open.remove(&id) else { return session.channel_failure(id) };
+        match plain(&command, self.route.as_deref()) {
+            Ok(p) => {
+                session.channel_success(id)?;
+                tokio::spawn(pipe(ch, p));
+                Ok(())
+            }
+            Err(_) => session.channel_failure(id),
+        }
     }
     async fn subsystem_request(&mut self, id: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
         let Some(ch) = self.open.remove(&id).filter(|_| name == "sftp") else { return session.channel_failure(id) };
@@ -196,6 +213,91 @@ impl Handler for Guest {
 
 fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// 명령을 화면 없이 띄운다. 표준 오류는 따로 보낸다
+fn plain(command: &str, route: Option<&Route>) -> std::io::Result<tokio::process::Child> {
+    let mut c = if let Some(r) = route.filter(|r| r.remote()) {
+        let mut c = tokio::process::Command::new("ssh");
+        c.args(&r.args);
+        c.arg(if r.before.is_empty() { command.to_string() } else { format!("{} || exit 97\n{command}", r.before) });
+        c
+    } else if cfg!(windows) {
+        let mut c = tokio::process::Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]);
+        c
+    } else {
+        let sh = CommandBuilder::new_default_prog().get_shell();
+        let mut c = tokio::process::Command::new(&sh);
+        c.args(["-c", command]).env("SHELL", &sh);
+        if ["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|k| std::env::var_os(k).is_none()) {
+            c.env("LC_CTYPE", if cfg!(target_os = "macos") { "UTF-8" } else { "C.UTF-8" });
+        }
+        c
+    };
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("CLAUDY_") {
+            c.env_remove(k);
+        }
+    }
+    c.current_dir(home()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+    c.spawn()
+}
+
+async fn pipe(ch: Channel<Msg>, mut p: tokio::process::Child) {
+    let (Some(stdin), Some(mut stdout), Some(mut stderr)) = (p.stdin.take(), p.stdout.take(), p.stderr.take()) else { return };
+    let (mut from, to) = ch.split();
+    // 입력은 쌓아 두고 따로 넣는다. 여기서 기다리면 같은 통로의 출력까지 멈춰 서로 기다리게 된다
+    let (put, mut queue) = mpsc::unbounded_channel::<Vec<u8>>();
+    let feed = tokio::spawn(async move {
+        let mut stdin = stdin;
+        while let Some(d) = queue.recv().await {
+            // 명령이 입력을 닫았어도 출력은 마저 보낸다
+            if stdin.write_all(&d).await.is_err() {
+                break;
+            }
+        }
+    });
+    let input = async {
+        let mut put = Some(put);
+        while let Some(m) = from.wait().await {
+            match m {
+                ChannelMsg::Data { data } => {
+                    if put.as_ref().is_some_and(|p| p.send(data.to_vec()).is_err()) {
+                        put = None;
+                    }
+                }
+                ChannelMsg::Eof => put = None,
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    };
+    let output = async {
+        let read = async { tokio::join!(to.data(&mut stdout), to.extended_data(1, &mut stderr)) };
+        tokio::pin!(read);
+        let end = tokio::select! {
+            _ = &mut read => p.wait().await,
+            c = p.wait() => {
+                // 뒤에 남긴 프로그램이 출력을 쥐고 있으면 끝없이 기다리게 되므로 때를 정한다
+                let _ = tokio::time::timeout(Duration::from_secs(30), &mut read).await;
+                c
+            }
+        };
+        end.ok().and_then(|s| s.code()).unwrap_or(255) as u32
+    };
+    // 상대가 먼저 닫으면 명령도 끝난다(kill_on_drop)
+    tokio::select! {
+        c = output => {
+            let _ = to.exit_status(c).await;
+            let _ = to.eof().await;
+            let _ = to.close().await;
+        }
+        _ = input => {}
+    }
+    feed.abort();
 }
 
 struct Terminal {

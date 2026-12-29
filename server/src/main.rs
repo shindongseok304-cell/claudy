@@ -417,7 +417,7 @@ pub struct PhoneReadParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PhoneDoParams {
-    /// press(보이는 글자로 누르기), tap(자리 누르기), swipe(밀기), type(고른 입력란에 글자 넣기), enter, key(back·home·recents·notifications), open(앱 열기), dial(번호를 넣은 전화 화면 열기. 걸려면 이어서 통화 단추를 누른다), wake(화면 켜기), put(파일을 다운로드 폴더에 넣기)
+    /// press(보이는 글자로 누르기), tap(자리 누르기), swipe(밀기), type(고른 입력란에 글자 넣기), enter, key(back·home·recents·notifications), open(앱 열기), dial(번호를 넣은 전화 화면 열기. 걸려면 이어서 통화 단추를 누른다), wake(화면 켜기), put(파일을 다운로드 폴더에 넣기), update(휴대폰의 Claudy 를 path 의 새 판으로 바꾸기), password(휴대폰에 저장해 둔 그 앱의 비밀번호를 고른 비밀번호 칸에 넣기. 값은 보이지 않음)
     pub action: String,
     /// 휴대폰 이름(phone_list). 한 대뿐이면 비운다
     pub device: Option<String>,
@@ -437,7 +437,7 @@ pub struct PhoneDoParams {
     pub key: Option<String>,
     /// open: 앱 이름이나 패키지 이름
     pub app: Option<String>,
-    /// put: 이 PC 의 파일 경로
+    /// put·update: 이 PC 의 파일 경로
     pub path: Option<String>,
 }
 
@@ -1322,10 +1322,10 @@ foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }}
         }
     }
 
-    #[tool(description = "휴대폰을 조작한다. 잠금 풀기, 비밀번호 칸 채우기, 권한·설치 창과 휴대폰의 Claudy 화면 누르기는 휴대폰이 거절하므로 사용자에게 맡긴다. 끝난 뒤 phone_read 로 결과를 확인한다.", annotations(title = "휴대폰 조작", read_only_hint = false, destructive_hint = true, open_world_hint = true))]
+    #[tool(description = "휴대폰을 조작한다. 잠금 풀기는 사용자에게 맡긴다. 권한·설치 창과 휴대폰의 Claudy 화면은 사용자가 휴대폰에서 허용을 켰을 때만 눌리고, 사용자가 시킨 일이 아니면 누르지 않는다. 비밀번호는 묻거나 type 으로 보내지 말고 password 로 휴대폰에 저장된 것을 넣게 한다. 끝난 뒤 phone_read 로 결과를 확인한다.", annotations(title = "휴대폰 조작", read_only_hint = false, destructive_hint = true, open_world_hint = true))]
     async fn phone_do(&self, Parameters(p): Parameters<PhoneDoParams>) -> CallToolResult {
-        if !["press", "tap", "swipe", "type", "enter", "key", "open", "dial", "wake", "put"].contains(&p.action.as_str()) {
-            return err_text("action 은 press, tap, swipe, type, enter, key, open, dial, wake, put 중 하나입니다".into());
+        if !["press", "tap", "swipe", "type", "enter", "key", "open", "dial", "wake", "put", "update", "password"].contains(&p.action.as_str()) {
+            return err_text("action 은 press, tap, swipe, type, enter, key, open, dial, wake, put, update, password 중 하나입니다".into());
         }
         let need: &[(&str, bool)] = &[
             ("text", matches!(p.action.as_str(), "press" | "type" | "dial") && p.text.is_none()),
@@ -1333,7 +1333,7 @@ foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }}
             ("x2, y2", p.action == "swipe" && (p.x2.is_none() || p.y2.is_none())),
             ("key", p.action == "key" && p.key.is_none()),
             ("app", p.action == "open" && p.app.is_none()),
-            ("path", p.action == "put" && p.path.is_none()),
+            ("path", matches!(p.action.as_str(), "put" | "update") && p.path.is_none()),
         ];
         if let Some((n, _)) = need.iter().find(|n| n.1) {
             return err_text(format!("{} 에는 {n} 이 필요합니다", p.action));
@@ -1358,7 +1358,7 @@ foreach ($id in $ids) {{ try {{ [ClaudyDesk.P]::Kill($id, {}, {}, {}, {wait}) }}
         let r = async {
             let mut ph = phone::Phone::open(p.device.as_deref().filter(|d| !d.is_empty())).await?;
             match &p.path {
-                Some(f) if p.action == "put" => ph.put(std::path::Path::new(f)).await,
+                Some(f) if matches!(p.action.as_str(), "put" | "update") => ph.put(std::path::Path::new(f), p.action == "update").await,
                 _ => ph.ask(&q, &[]).await.map(|r| r.0),
             }
         }

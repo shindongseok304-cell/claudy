@@ -32,7 +32,7 @@ pub const SERVICES: [&str; 4] = ["ssh", "rdp", "desk", SHELL];
 /// 비밀번호 없이 터미널과 파일을 내주는 서비스. 승인한 휴대기기가 쓴다
 pub const SHELL: &str = "shell";
 /// 나가는 통로로 붙을 수 있는 서비스. 휴대폰 조작(phone)은 휴대폰만 내준다
-pub const REACH: [&str; 4] = ["ssh", "rdp", "desk", crate::phone::SERVICE];
+pub const REACH: [&str; 5] = ["ssh", "rdp", "desk", crate::phone::SERVICE, SHELL];
 const PORT_BASE: u16 = 47100;
 
 pub const SECRET_DEVICE_KEY: &str = "device_key";
@@ -80,6 +80,9 @@ pub struct Settings {
     /// 다른 기기가 이 PC 로 들어오는 것을 받는다. 기본 꺼짐
     #[serde(default)]
     pub accept_incoming: bool,
+    /// 받기를 사용자가 직접 켜거나 껐다. 그 뒤로는 로그인이 받기를 바꾸지 않는다
+    #[serde(default)]
+    pub accept_chosen: bool,
     /// 받을 때 내줄 서비스와 이 PC 의 포트(127.0.0.1 만)
     #[serde(default = "default_services")]
     pub services: BTreeMap<String, u16>,
@@ -102,6 +105,7 @@ impl Default for Settings {
             auth_url: String::new(),
             token_url: String::new(),
             accept_incoming: false,
+            accept_chosen: false,
             services: default_services(),
             device_name: String::new(),
             login_hint: String::new(),
@@ -127,6 +131,14 @@ fn computer_name() -> String {
 }
 
 impl Settings {
+    /// 다른 기기를 받는다. 승인한 기기에는 비밀번호를 묻지 않고 터미널과 파일을 내준다(따로 끌 수 있다)
+    pub fn accept(&mut self, on: bool) {
+        self.accept_incoming = on;
+        if on {
+            self.services.insert(SHELL.into(), 0);
+        }
+    }
+
     pub fn relay(&self) -> String {
         if !self.relay_url.trim().is_empty() {
             return self.relay_url.trim().trim_end_matches('/').to_string();
@@ -216,18 +228,26 @@ impl Peers {
             }
             return &self.peers[i];
         }
-        let mut used = self.used_ports();
-        let mut ports = BTreeMap::new();
-        for s in REACH {
-            let mut p = PORT_BASE;
-            while used.contains(&p) {
-                p += 1;
-            }
-            used.push(p);
-            ports.insert(s.to_string(), p);
-        }
-        self.peers.push(Peer { public: public.to_string(), name: name.to_string(), approved_at: util::now_secs(), ports });
+        self.peers.push(Peer { public: public.to_string(), name: name.to_string(), approved_at: util::now_secs(), ports: BTreeMap::new() });
+        self.fill_ports();
         self.peers.last().unwrap()
+    }
+
+    /// 포트가 없는 서비스에 정해 준다. 이전 판에서 승인한 기기에는 새 서비스의 포트가 없다. 바뀐 것이 있으면 true
+    pub fn fill_ports(&mut self) -> bool {
+        let mut used = self.used_ports();
+        let mut changed = false;
+        for peer in &mut self.peers {
+            for s in REACH {
+                if !peer.ports.contains_key(s) {
+                    let p = (PORT_BASE..).find(|p| !used.contains(p)).unwrap_or(PORT_BASE);
+                    used.push(p);
+                    peer.ports.insert(s.to_string(), p);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn remove(&mut self, public: &str) -> bool {

@@ -108,8 +108,8 @@ impl Phone {
         Ok((v, body))
     }
 
-    /// 파일을 휴대폰의 다운로드 폴더에 넣는다
-    pub async fn put(&mut self, path: &Path) -> Result<Value, String> {
+    /// 파일을 휴대폰의 다운로드 폴더에 넣는다. update 면 휴대폰의 Claudy 가 자기 새 판으로 설치한다
+    pub async fn put(&mut self, path: &Path, update: bool) -> Result<Value, String> {
         let mut f = tokio::fs::File::open(path).await.map_err(|e| format!("파일을 열지 못했습니다: {e}"))?;
         let m = f.metadata().await.map_err(|e| e.to_string())?;
         if !m.is_file() || m.len() > MAX_FILE {
@@ -127,7 +127,7 @@ impl Phone {
                 }
             }
             let last = n < PIECE;
-            let (v, _) = self.ask(&json!({ "op": "put", "id": id, "name": name, "at": at, "last": last }), &buf[..n]).await?;
+            let (v, _) = self.ask(&json!({ "op": "put", "id": id, "name": name, "at": at, "last": last, "use": if update { "update" } else { "" } }), &buf[..n]).await?;
             at += n as u64;
             if last {
                 return Ok(v);
@@ -199,7 +199,7 @@ mod tests {
         let want: Vec<u8> = (0..2 * PIECE).map(|i| (i % 251) as u8).collect();
         let f = d.join("보낼 파일.bin");
         std::fs::write(&f, &want).unwrap();
-        Phone::open_in(&d, None).await.unwrap().put(&f).await.unwrap();
+        Phone::open_in(&d, None).await.unwrap().put(&f, false).await.unwrap();
         assert!(far.await.unwrap() == want);
         std::fs::remove_dir_all(d).unwrap();
     }

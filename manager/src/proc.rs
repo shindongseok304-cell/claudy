@@ -44,6 +44,9 @@ pub fn proxy_command(v: &Host) -> String {
 
 /// 경유·호스트 키 이름 옵션(비밀번호 접속인 키 등록에서도 쓴다)
 pub fn route_opts(h: &Host) -> Vec<String> {
+    if let Some((public, via)) = h.link() {
+        return crate::link::ssh_opts(public, via);
+    }
     let mut a = Vec::new();
     if let Some(alias) = h.host_key_alias() {
         a.push("-o".into());

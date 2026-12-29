@@ -64,6 +64,12 @@ pub struct HostCfg {
     /// ssh 전용. host 로 연결되지 않을 때 쓸 다른 주소(예: 집 안 주소가 host, 바깥 주소가 alt_host)
     #[serde(default)]
     pub alt_host: Option<String>,
+    /// 같은 계정으로 로그인해 승인한 기기로 가는 PC. 그 기기의 공개 키. 설정 앱이 적는다
+    #[serde(default)]
+    pub link: Option<String>,
+    /// link 의 기기를 거쳐 갈 PC 이름
+    #[serde(default)]
+    pub link_via: Option<String>,
     /// 불러온 뒤 채운다: 경유 호스트의 접속 정보
     #[serde(skip)]
     pub jump_via: Option<Box<HostCfg>>,
@@ -135,7 +141,10 @@ impl HostCfg {
     }
 
     pub fn target_label(&self) -> String {
-        if self.kind == "ssh" {
+        if self.kind == "ssh" && self.link.is_some() {
+            let via = self.link_via.as_deref().map(|v| format!(", 거쳐 가는 PC {v}")).unwrap_or_default();
+            format!("같은 계정의 기기{via}{}", if self.remote_windows() { " [Windows]" } else { "" })
+        } else if self.kind == "ssh" {
 {
             let mut t = format!(
                 "{}@{}:{}",
@@ -174,6 +183,8 @@ fn this_pc() -> HostCfg {
         run_as_root: None,
         desktop: None,
         jump: None,
+        link: None,
+        link_via: None,
         host_key_alias: None,
         alt_host: None,
         jump_via: None,

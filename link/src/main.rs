@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use claudy_link::agent::{self, Command, Status, StatusDevice};
 use claudy_link::idp::{self, MockOpts, Verifier};
 use claudy_link::relay::{self, RelayOpts};
-use claudy_link::store::{self, SERVICES, SHELL, Store};
+use claudy_link::store::{self, SERVICES, Store};
 use claudy_link::{oauth, util};
 
 const HELP: &str = "claudy-link — Claudy 기기 연결
@@ -21,6 +21,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
   service <이름> <포트|off> 받을 때 내줄 서비스(shell, ssh, rdp, desk)
+  dial <공개 키> [PC 이름]  승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다(ssh 의 ProxyCommand)
   prepare                  쓸 수 있는 로그인 서비스를 확인한다
   set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
   set-client-secret [naver] 구글(또는 네이버) 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
@@ -134,8 +135,13 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             if now.provider() != p.kind {
                 store.secrets.delete(store::SECRET_REFRESH);
                 now.provider = p.kind.into();
-                store.save_settings(&now)?;
             }
+            // 로그인만 하면 서로 오갈 수 있게 받기를 켠다. 그래도 번호를 맞춰 승인한 기기만 들어온다
+            if !now.accept_chosen && !now.accept_incoming {
+                now.accept(true);
+                store.log("원격 접속 받기 켬(로그인)");
+            }
+            store.save_settings(&now)?;
             store.secrets.set(store::SECRET_REFRESH, rt.as_bytes())?;
             store.log(&format!("{} 로그인함", store::provider_label(p.kind)));
             println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
@@ -217,20 +223,18 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         }
         "accept" => {
             let mut s = store.settings();
-            s.accept_incoming = match arg(1).as_str() {
+            s.accept(match arg(1).as_str() {
                 "on" => true,
                 "off" => false,
                 _ => return Err("accept on 또는 accept off".into()),
-            };
-            // 승인한 기기에는 비밀번호를 묻지 않고 터미널과 파일을 내준다. 따로 끌 수 있다
-            if s.accept_incoming {
-                s.services.insert(SHELL.into(), 0);
-            }
+            });
+            s.accept_chosen = true;
             store.save_settings(&s)?;
             store.log(&format!("원격 접속 받기 {}", if s.accept_incoming { "켬" } else { "끔" }));
             println!("원격 접속 받기를 {}.", if s.accept_incoming { "켰습니다" } else { "껐습니다" });
             Ok(())
         }
+        "dial" => agent::dial(&store, &arg(1), &arg(2)).await,
         "service" => {
             let name = arg(1);
             if !SERVICES.contains(&name.as_str()) {

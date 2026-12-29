@@ -512,3 +512,96 @@ async fn relay_accepts_every_listed_client_id() {
     let st = wait(&b.store, "거절", |s| s.state == "연결 대기").await;
     assert!(st.detail.contains("확인하지 못했습니다"), "{}", st.detail);
 }
+
+/// 실제 ssh 로 dial 을 거쳐 명령을 실행한다
+async fn ssh(from: &Device, to: &str, via: &str, extra: &[&str], input: Vec<u8>) -> std::process::Output {
+    use std::process::Stdio;
+    let proxy = format!("ProxyCommand=\"{}\" --dir \"{}\" --file-secrets dial {to} \"{via}\"", env!("CARGO_BIN_EXE_claudy-link"), from.store.dir.display());
+    let mut c = tokio::process::Command::new("ssh");
+    c.args(["-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", &proxy, "claudy@claudy-link"]);
+    c.args(extra).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut p = c.spawn().unwrap();
+    let mut i = p.stdin.take().unwrap();
+    tokio::spawn(async move {
+        let _ = i.write_all(&input).await;
+    });
+    tokio::time::timeout(Duration::from_secs(20), p.wait_with_output()).await.unwrap_or_else(|_| panic!("ssh 가 끝나지 않음 {extra:?}")).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approved_pcs_open_each_other_without_password() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    for d in [&a, &b] {
+        let mut s = d.store.settings();
+        s.accept(true);
+        d.store.save_settings(&s).unwrap();
+    }
+    std::fs::write(b.store.dir.join("routes.json"), r#"[{"name":"pc-b","local":true,"bin":"/x/claude"},{"name":"서버","args":["nobody@127.0.0.1"],"windows":true}]"#).unwrap();
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        wait(&x.store, "서로 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == y.public && d.online)).await;
+    }
+    let trust = async |x: &Device, y: &Device| {
+        let mut p = x.store.peers();
+        p.approve(&y.public, "상대");
+        assert!(p.peers[0].ports.contains_key("shell"));
+        p.peers[0].ports = BTreeMap::from([("shell".to_string(), free_port().await)]);
+        x.store.save_peers(&p).unwrap();
+    };
+    // 한쪽만 승인하면 열리지 않는다
+    trust(&a, &b).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let r = ssh(&a, &b.public, "", &["echo no"], vec![]).await;
+    assert!(!r.status.success() && r.stdout.is_empty());
+    trust(&b, &a).await;
+    let st = wait(&a.store, "상대가 PC 임을 앎", |s| s.devices.iter().any(|d| d.pc.is_some())).await;
+    let pc = st.devices[0].pc.clone().unwrap();
+    assert_eq!((pc.claude.as_str(), pc.pcs.len(), pc.pcs[0].name.as_str(), pc.pcs[0].windows), ("/x/claude", 1, "서버", true));
+    wait(&b.store, "양쪽", |s| s.devices.iter().any(|d| d.pc.is_some())).await;
+    assert!(!st.exe.is_empty());
+
+    // 양쪽 방향. 표준 입력, 표준 오류, 끝난 값이 그대로 온다
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    let (x, y, z) = tokio::join!(
+        ssh(&a, &b.public, "", &["cat; echo 오류 >&2; exit 7"], big.clone()),
+        ssh(&b, &a.public, "", &["echo \"$0\"; pwd"], vec![]),
+        ssh(&a, &b.public, "", &["head -c 3; exec sleep 0"], big.clone())
+    );
+    assert_eq!((x.status.code(), x.stdout == big, String::from_utf8_lossy(&x.stderr).trim()), (Some(7), true, "오류"));
+    assert!(y.status.success() && String::from_utf8_lossy(&y.stdout).lines().count() == 2);
+    assert_eq!(z.stdout.len(), 3);
+    // 화면이 있는 접속
+    let t = ssh(&a, &b.public, "", &["-tt", "tty; exit 3"], vec![]).await;
+    assert!(t.status.code() == Some(3) && String::from_utf8_lossy(&t.stdout).contains("/dev/"), "{t:?}");
+    // 목록에 없는 PC
+    let r = ssh(&a, &b.public, "모름", &["echo no"], vec![]).await;
+    assert!(String::from_utf8_lossy(&r.stderr).contains("목록에 없습니다"), "{r:?}");
+
+    // 열쇠 없이 이 PC 의 포트에 붙은 프로그램은 쓰지 못한다
+    let port = a.store.peers().peers[0].ports["shell"];
+    let mut s = connect_retry(port).await;
+    s.write_all(&[b'x'; 200]).await.unwrap();
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(8), s.read_to_end(&mut got)).await.expect("닫지 않음");
+    assert!(got.is_empty());
+
+    // 승인을 거두면 막힌다
+    b.store.save_peers(&Default::default()).unwrap();
+    let r = ssh(&a, &b.public, "", &["echo no"], vec![]).await;
+    assert!(!r.status.success() && r.stdout.is_empty());
+}
+
+#[test]
+fn login_turns_accepting_on_only_until_the_user_chooses() {
+    let mut s = store::Settings::default();
+    s.accept(true);
+    assert_eq!(s.offers(), ["shell", "ssh"]);
+    s.accept(false);
+    assert!(s.offers().is_empty());
+    // 이전 판에서 승인한 기기에도 새 통로의 포트가 생긴다
+    let mut p: store::Peers = serde_json::from_str(r#"{"peers":[{"public":"A","ports":{"ssh":47100,"rdp":47101,"desk":47102,"phone":47103}},{"public":"B","ports":{"ssh":47104}}]}"#).unwrap();
+    assert!(p.fill_ports() && !p.fill_ports());
+    assert_eq!((p.peers[0].ports["ssh"], p.peers[0].ports["shell"], p.peers[1].ports.len()), (47100, 47105, 5));
+}

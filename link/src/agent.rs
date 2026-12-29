@@ -8,10 +8,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -21,7 +22,7 @@ use crate::noise;
 use crate::phone;
 use crate::oauth::{self, Provider, RefreshError};
 use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
-use crate::store::{Peers, REACH, SERVICES, Settings, Store};
+use crate::store::{Peers, REACH, SERVICES, SHELL, Settings, Store};
 use crate::util;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -37,6 +38,28 @@ pub struct StatusDevice {
     pub offers: Vec<String>,
     /// 승인한 기기로 나가는 통로의 이 PC 쪽 포트
     pub ports: BTreeMap<String, u16>,
+    /// 터미널과 파일을 바로 열 수 있는 PC 면 그 PC 가 알려 준 것
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pc: Option<Pc>,
+}
+
+/// 받는 PC 가 알려 주는 것. 접속 정보와 열쇠는 들어 있지 않다
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Pc {
+    pub windows: bool,
+    /// Claude Code 실행 파일
+    pub claude: String,
+    pub pcs: Vec<PcVia>,
+}
+
+/// 그 PC 를 거쳐 갈 수 있는 PC
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PcVia {
+    pub name: String,
+    pub windows: bool,
+    pub claude: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -57,6 +80,9 @@ pub struct Status {
     pub devices: Vec<StatusDevice>,
     pub updated: u64,
     pub pid: u32,
+    /// 이 실행 파일. 설정 앱과 서버가 ssh 의 ProxyCommand 로 쓴다
+    #[serde(default)]
+    pub exe: String,
 }
 
 /// 실행기에 맡기는 일(cmd 폴더의 파일 하나)
@@ -80,8 +106,10 @@ struct Ctx {
     public: String,
     relay: String,
     conn_tx: mpsc::UnboundedSender<ConnReq>,
-    /// 휴대폰 조작 통로를 쓸 프로그램이 내야 하는 열쇠
+    /// 휴대폰 조작과 터미널 통로를 쓸 프로그램이 내야 하는 열쇠
     phone_key: String,
+    /// 물어본 PC. 답이 없으면 None
+    pcs: std::sync::Mutex<HashMap<String, (Instant, Option<Pc>)>>,
 }
 
 enum End {
@@ -135,6 +163,7 @@ fn base_status(store: &Store, public: &str, s: &Settings, state: &str, detail: &
         services: s.services.clone(),
         updated: util::now_secs(),
         pid: std::process::id(),
+        exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         devices: device_rows(public, &[], &store.peers()),
         ..Default::default()
     }
@@ -156,6 +185,7 @@ fn device_rows(me: &str, relay: &[DeviceInfo], peers: &Peers) -> Vec<StatusDevic
                 code: util::pair_code(me, &d.public),
                 offers: d.offers.clone(),
                 ports: p.map(|p| p.ports.clone()).unwrap_or_default(),
+                pc: None,
             }
         })
         .collect();
@@ -170,6 +200,7 @@ fn device_rows(me: &str, relay: &[DeviceInfo], peers: &Peers) -> Vec<StatusDevic
                 code: util::pair_code(me, &p.public),
                 offers: Vec::new(),
                 ports: p.ports.clone(),
+                pc: None,
             });
         }
     }
@@ -204,6 +235,10 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
     let (private, public) = store.device_key()?;
     store.log(&format!("실행기 시작 기기 {}", util::fingerprint(&public)));
     let phone_key = phone::make_key(&store.dir)?;
+    let mut peers = store.peers();
+    if peers.fill_ports() {
+        store.save_peers(&peers)?;
+    }
     let mut backoff = 2u64;
     let mut relogin = false;
     loop {
@@ -282,7 +317,7 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
             }
         };
         let (conn_tx, conn_rx) = mpsc::unbounded_channel::<ConnReq>();
-        let ctx = Arc::new(Ctx { store: store.clone(), private: private.clone(), public: public.clone(), relay: s.relay(), conn_tx, phone_key: phone_key.clone() });
+        let ctx = Arc::new(Ctx { store: store.clone(), private: private.clone(), public: public.clone(), relay: s.relay(), conn_tx, phone_key: phone_key.clone(), pcs: Default::default() });
         match session(ctx, s.clone(), p, rt, id_token, conn_rx, &mut stop).await {
             End::Stop => break,
             End::Revoked => {
@@ -321,6 +356,11 @@ impl Session {
         let mut st = base_status(&self.ctx.store, &self.ctx.public, s, "연결됨", "");
         st.email = self.email.clone();
         st.devices = device_rows(&self.ctx.public, &self.devices, &self.ctx.store.peers());
+        let pcs = self.ctx.pcs.lock().unwrap_or_else(|p| p.into_inner());
+        for d in st.devices.iter_mut().filter(|d| d.trusted) {
+            d.pc = pcs.get(&d.public).and_then(|p| p.1.clone());
+        }
+        drop(pcs);
         write_status(&self.ctx.store, &st);
     }
 
@@ -347,6 +387,40 @@ impl Session {
                 let h = tokio::spawn(listen(self.ctx.clone(), k.0.clone(), k.1.clone(), port));
                 self.listeners.insert(k, h);
             }
+        }
+    }
+
+    /// 승인한 기기가 터미널과 파일을 내주는 PC 인지, 거쳐 갈 수 있는 PC 가 무엇인지 물어 둔다
+    fn ask_pcs(&self, done: &mpsc::UnboundedSender<()>) {
+        let peers = self.ctx.store.peers();
+        for d in self.devices.iter().filter(|d| d.online && d.public != self.ctx.public && peers.trusted(&d.public)) {
+            if d.offers.iter().any(|o| o == phone::SERVICE) {
+                continue;
+            }
+            {
+                let mut l = self.ctx.pcs.lock().unwrap_or_else(|p| p.into_inner());
+                let old = l.get(&d.public).cloned();
+                // 답한 PC 는 5분, 상대가 아직 승인하지 않았을 수 있는 기기는 10초마다 다시 묻는다
+                if old.as_ref().is_some_and(|(t, p)| t.elapsed() < Duration::from_secs(if p.is_some() { 300 } else { 10 })) {
+                    continue;
+                }
+                l.insert(d.public.clone(), (Instant::now(), old.and_then(|o| o.1)));
+            }
+            let (ctx, public, done) = (self.ctx.clone(), d.public.clone(), done.clone());
+            tokio::spawn(async move {
+                let q = serde_json::json!({ "open": SHELL, "list": true });
+                let got = tokio::time::timeout(Duration::from_secs(8), open(&ctx, &public, &q)).await;
+                let pc = match got {
+                    Ok(Ok((chan, a))) => {
+                        chan.close().await;
+                        // 이전 판의 PC 는 pc 를 알려 주지 않는다
+                        serde_json::from_value::<Pc>(a["pc"].clone()).ok()
+                    }
+                    _ => None,
+                };
+                ctx.pcs.lock().unwrap_or_else(|p| p.into_inner()).insert(public, (Instant::now(), pc));
+                let _ = done.send(());
+            });
         }
     }
 
@@ -391,11 +465,17 @@ async fn session(
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut ticks = 0u64;
     let mut welcomed = false;
+    let (asked_tx, mut asked) = mpsc::unbounded_channel();
     let end = loop {
         tokio::select! {
             _ = stop.changed() => {
                 if *stop.borrow() {
                     break End::Stop;
+                }
+            }
+            _ = asked.recv() => {
+                if welcomed {
+                    sess.publish(&settings);
                 }
             }
             req = conn_rx.recv() => {
@@ -471,6 +551,9 @@ async fn session(
                     if welcomed {
                         sess.publish(&settings);
                     }
+                }
+                if welcomed {
+                    sess.ask_pcs(&asked_tx);
                 }
                 // 맡겨진 일(등록 해제 요청)을 처리한다
                 if let Ok(rd) = std::fs::read_dir(ctx.store.cmd_dir()) {
@@ -550,9 +633,71 @@ async fn open_data(ctx: &Ctx, ch: &ChanInfo) -> Result<noise::Ws, String> {
 
 async fn outgoing(ctx: &Ctx, mut tcp: TcpStream, peer: &str, service: &str) -> Result<(), String> {
     let _ = tcp.set_nodelay(true);
-    if service == phone::SERVICE && !phone::check_key(&mut tcp, &ctx.phone_key).await {
-        return Err("열쇠 없이 휴대폰 조작 통로에 붙으려 함".into());
+    if (service == phone::SERVICE || service == SHELL) && !phone::check_key(&mut tcp, &ctx.phone_key).await {
+        return Err("열쇠 없이 통로에 붙으려 함".into());
     }
+    let mut q = serde_json::json!({ "open": service });
+    if service == SHELL {
+        q["via"] = read_line(&mut tcp).await?.into();
+    }
+    // 승인하지 않은 상대는 답 없이 넘어가므로 때를 정해 둔다
+    let opened = tokio::time::timeout(Duration::from_secs(15), open(ctx, peer, &q))
+        .await
+        .unwrap_or_else(|_| Err("상대가 답하지 않습니다. 상대 기기의 Claudy 「계정」에서 이 PC 를 승인했는지 확인하세요".into()));
+    if service == SHELL {
+        // dial 이 까닭을 화면에 보일 수 있게 결과를 한 줄로 먼저 알린다
+        let l = opened.as_ref().map(|_| "ok".to_string()).unwrap_or_else(|e| e.replace('\n', " "));
+        tcp.write_all(format!("{l}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    }
+    opened?.0.pump(tcp).await;
+    Ok(())
+}
+
+async fn read_line<S: AsyncRead + Unpin>(s: &mut S) -> Result<String, String> {
+    let mut l = Vec::new();
+    loop {
+        match s.read_u8().await.map_err(|_| "연결이 끝났습니다".to_string())? {
+            b'\n' => return String::from_utf8(l).map_err(|_| "글자가 깨졌습니다".into()),
+            _ if l.len() > 2000 => return Err("한 줄이 너무 깁니다".into()),
+            b => l.push(b),
+        }
+    }
+}
+
+/// 승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다. ssh 가 ProxyCommand 로 부른다
+pub async fn dial(store: &Store, public: &str, via: &str) -> Result<(), String> {
+    let peers = store.peers();
+    let peer = peers.get(public).ok_or("승인하지 않은 기기입니다. Claudy 의 「계정」에서 승인하세요")?;
+    let port = *peer.ports.get(SHELL).ok_or("이 기기로 가는 통로가 없습니다. Claudy 를 다시 켜세요")?;
+    if via.contains('\n') {
+        return Err("PC 이름이 올바르지 않습니다".into());
+    }
+    let key = std::fs::read_to_string(phone::key_path(&store.dir)).map_err(|_| "Claudy 가 켜져 있지 않습니다")?;
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.map_err(|_| "기기 연결이 꺼져 있습니다. Claudy 가 켜져 있고 로그인되어 있는지 확인하세요")?;
+    let _ = tcp.set_nodelay(true);
+    tcp.write_all(format!("{key}\n{via}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let a = read_line(&mut tcp).await?;
+    if a != "ok" {
+        return Err(format!("{}: {a}", peer.name));
+    }
+    let (mut r, mut w) = tcp.into_split();
+    let up = async {
+        let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut w).await;
+        let _ = w.shutdown().await;
+        std::future::pending::<()>().await
+    };
+    let mut out = tokio::io::stdout();
+    tokio::select! {
+        _ = tokio::io::copy(&mut r, &mut out) => {}
+        _ = up => {}
+    }
+    let _ = out.flush().await;
+    // 표준 입력을 읽던 스레드를 기다리지 않는다
+    std::process::exit(0)
+}
+
+/// 상대 기기에 통로를 열고 요청 하나를 보낸다. 받아들이면 통로와 답을 준다
+async fn open(ctx: &Ctx, peer: &str, q: &serde_json::Value) -> Result<(noise::Channel, serde_json::Value), String> {
     let (rtx, rrx) = oneshot::channel();
     ctx.conn_tx.send((peer.to_string(), rtx)).map_err(|_| "실행기가 중개 서버에 붙어 있지 않습니다".to_string())?;
     let ch = tokio::time::timeout(Duration::from_secs(15), rrx)
@@ -566,15 +711,14 @@ async fn outgoing(ctx: &Ctx, mut tcp: TcpStream, peer: &str, service: &str) -> R
         chan.close().await;
         return Err("상대 기기 키가 승인한 키와 다릅니다. 연결하지 않았습니다".into());
     }
-    chan.send_ctrl(&serde_json::json!({ "open": service })).await?;
+    chan.send_ctrl(q).await?;
     let reply = chan.recv_ctrl().await?;
     if reply.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         let why = reply.get("err").and_then(|v| v.as_str()).unwrap_or("받는 쪽이 거절했습니다").to_string();
         chan.close().await;
         return Err(why);
     }
-    chan.pump(tcp).await;
-    Ok(())
+    Ok((chan, reply))
 }
 
 async fn incoming(ctx: Arc<Ctx>, ch: ChanInfo, claimed: String) {
@@ -606,7 +750,12 @@ async fn incoming(ctx: Arc<Ctx>, ch: ChanInfo, claimed: String) {
             // 이 PC 를 거쳐 갈 수 있는 PC 의 이름만 알려 준다
             if req["list"] == true {
                 let l: Vec<&str> = routes.iter().filter(|r| !r.local).map(|r| r.name.as_str()).collect();
-                chan.send_ctrl(&serde_json::json!({ "ok": true, "pcs": l })).await?;
+                let pc = Pc {
+                    windows: cfg!(windows),
+                    claude: routes.iter().find(|r| r.local).map(|r| r.bin.clone()).unwrap_or_default(),
+                    pcs: routes.iter().filter(|r| !r.local).map(|r| PcVia { name: r.name.clone(), windows: r.windows, claude: r.bin.clone() }).collect(),
+                };
+                chan.send_ctrl(&serde_json::json!({ "ok": true, "pcs": l, "pc": pc })).await?;
                 chan.close().await;
                 return Ok(());
             }

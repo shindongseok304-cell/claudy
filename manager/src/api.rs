@@ -790,6 +790,35 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
+/// 앱이 켜져 있는 동안 승인한 PC 를 목록에 올린다
+pub fn spawn_link_hosts(st: Shared) {
+    std::thread::spawn(move || {
+        let mut last = Value::Null;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let dir = lock(&st).dd.dir.clone();
+            let devices = crate::link::status(&dir)["devices"].take();
+            if devices != last {
+                sync_link_hosts(&st, &devices);
+                last = devices;
+            }
+        }
+    });
+}
+
+fn sync_link_hosts(st: &Shared, devices: &Value) {
+    let mut s = lock(st);
+    let dir = s.dd.dir.clone();
+    if mtime(&s.dd.hosts_file()) != s.hosts_mtime {
+        s.load_hosts();
+    }
+    let Some(mut m) = s.model.clone() else { return };
+    let (mut seen, before) = (crate::link::seen_hosts(&dir), m.hosts.len());
+    if crate::link::add_hosts(devices, &mut m.hosts, &mut seen) && (m.hosts.len() == before || s.save_model(m).is_ok()) {
+        crate::link::save_seen(&dir, &seen);
+    }
+}
+
 /// 승인한 기기를 호스트 목록에 올린다. 주소는 이 PC 의 통로 포트(127.0.0.1)다
 fn cmd_link_add_host(st: &Shared, args: &Value) -> Result<Value, String> {
     let dir = lock(st).dd.dir.clone();

@@ -92,6 +92,12 @@ impl Host {
         self.extra.get("host_key_alias").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
     }
 
+    /// 같은 계정의 승인한 기기로 가는 PC 면 그 기기의 공개 키와, 그 기기를 거쳐 갈 PC 이름
+    pub fn link(&self) -> Option<(&str, &str)> {
+        let s = |k: &str| self.extra.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+        Some((s("link"), s("link_via"))).filter(|l| !l.0.is_empty())
+    }
+
     /// Windows 원격(원격 셸 powershell)인지
     pub fn remote_windows(&self) -> bool {
         self.kind.trim() == "ssh" && self.shell.trim() == "powershell"

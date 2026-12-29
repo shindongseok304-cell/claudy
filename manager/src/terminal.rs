@@ -495,7 +495,7 @@ fn claude_flags(h: &Host) -> &'static str {
 }
 
 /// 접속 후 명령(ssh 만). 빈 줄과 주석은 뺀다
-fn startup_lines(h: &Host) -> Vec<&str> {
+pub fn startup_lines(h: &Host) -> Vec<&str> {
     if h.kind.trim() != "ssh" {
         return Vec::new();
     }
@@ -573,6 +573,10 @@ pub fn startup_command(h: &Host) -> String {
 
 /// 그 PC 에서 실행할 Claude Code 명령. 작업 폴더, 접속 후 명령, 권한 설정이 들어 있다
 pub fn claude_remote(h: &Host) -> String {
+    // 승인한 기기에는 그 PC 에 정해 둔 작업 폴더, 접속 후 명령, 권한으로 열게 한다
+    if h.link().is_some() && h.workdir.trim().is_empty() && startup_lines(h).is_empty() {
+        return "claudy:claude".into();
+    }
     if h.remote_windows() || (h.kind.trim() != "ssh" && cfg!(windows)) {
         format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&claude_ps(h)))
     } else {

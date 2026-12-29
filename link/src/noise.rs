@@ -121,40 +121,48 @@ impl Channel {
     }
 
     /// 연결(PC 는 TCP, 휴대기기는 앱 안의 SSH)과 통로를 양방향으로 잇는다. 한쪽이 끝나면 둘 다 닫는다. (보낸 바이트, 받은 바이트)
-    pub async fn pump<S: AsyncRead + AsyncWrite>(mut self, stream: S) -> (u64, u64) {
+    pub async fn pump<S: AsyncRead + AsyncWrite>(self, stream: S) -> (u64, u64) {
+        let Channel { ws, t, .. } = self;
         let (mut tr, mut tw) = tokio::io::split(stream);
-        let mut buf = vec![0u8; CHUNK];
+        let (mut tx, mut rx) = ws.split();
+        // 암호 상태는 잠깐씩만 잡는다. 보내기를 기다리는 동안에도 받기가 돌아야 양쪽이 함께 보낼 때 멈추지 않는다
+        let t = std::sync::Mutex::new(t);
         let (mut up, mut down) = (0u64, 0u64);
-        loop {
-            tokio::select! {
-                r = tr.read(&mut buf) => match r {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if self.send_frame(TAG_DATA, &buf[..n]).await.is_err() {
-                            break;
-                        }
-                        up += n as u64;
-                    }
-                },
-                m = self.ws.next() => match m {
-                    Some(Ok(Message::Binary(b))) => {
+        let send = async {
+            let mut buf = vec![0u8; CHUNK + 1];
+            buf[0] = TAG_DATA;
+            while let Ok(n @ 1..) = tr.read(&mut buf[1..]).await {
+                let mut out = vec![0u8; n + 65];
+                let Ok(k) = t.lock().unwrap().write_message(&buf[..n + 1], &mut out) else { break };
+                out.truncate(k);
+                if tx.send(Message::binary(out)).await.is_err() {
+                    break;
+                }
+                up += n as u64;
+            }
+        };
+        let recv = async {
+            while let Some(Ok(m)) = rx.next().await {
+                match m {
+                    Message::Binary(b) => {
                         let mut out = vec![0u8; b.len()];
-                        let Ok(n) = self.t.read_message(&b, &mut out) else { break };
-                        if n == 0 || out[0] != TAG_DATA {
-                            break;
-                        }
-                        if tw.write_all(&out[1..n]).await.is_err() {
+                        let Ok(n) = t.lock().unwrap().read_message(&b, &mut out) else { break };
+                        if n == 0 || out[0] != TAG_DATA || tw.write_all(&out[1..n]).await.is_err() {
                             break;
                         }
                         down += (n - 1) as u64;
                     }
-                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                    Message::Ping(_) | Message::Pong(_) => {}
                     _ => break,
-                },
+                }
             }
+        };
+        tokio::select! {
+            _ = send => {}
+            _ = recv => {}
         }
         let _ = tw.shutdown().await;
-        let _ = self.ws.close(None).await;
+        let _ = tx.close().await;
         (up, down)
     }
 }

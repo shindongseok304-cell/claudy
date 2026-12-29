@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+use crate::model::Host;
+
 #[cfg(claudy_embed_link)]
 const BIN: Option<&[u8]> = Some(include_bytes!(env!("CLAUDY_LINK_EXE")));
 #[cfg(not(claudy_embed_link))]
@@ -42,6 +44,76 @@ fn command(exe: &Path) -> Command {
         c.creation_flags(0x0800_0000);
     }
     c
+}
+
+/// 승인한 기기로 가는 ssh 의 옵션. 상대는 통로의 기기 키로 이미 확인하므로 호스트 키는 보지 않는다.
+/// 서버(server/src/exec.rs)의 link_opts 와 같은 모양
+pub fn ssh_opts(public: &str, via: &str) -> Vec<String> {
+    let exe = exe().map(|p| p.display().to_string()).unwrap_or_else(|| "claudy-link".into());
+    let mut c = format!("\"{}\" dial {public}", exe.replace('%', "%%"));
+    if !via.is_empty() {
+        c.push_str(&format!(" \"{}\"", via.replace('%', "%%")));
+    }
+    let mut a = Vec::new();
+    for o in ["StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null", "GlobalKnownHostsFile=/dev/null", "LogLevel=ERROR", &format!("ProxyCommand={c}")] {
+        a.push("-o".to_string());
+        a.push(o.to_string());
+    }
+    a
+}
+
+/// 공개 키와 PC 이름은 ProxyCommand 에 들어간다. 셸이 다르게 읽을 글자가 있으면 쓰지 않는다
+pub fn plain_words(public: &str, via: &str) -> bool {
+    !public.is_empty()
+        && public.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+        && !via.starts_with('-')
+        && via.chars().all(|c| c.is_alphanumeric() || " .-_()".contains(c))
+}
+
+/// 승인한 PC 와 그 PC 를 거쳐 갈 수 있는 PC 를 목록에 올린다. 새로 올린 것이 있으면 true
+/// 한 번 올린 것은 적어 두어, 사용자가 목록에서 지우면 다시 올리지 않는다
+pub fn add_hosts(devices: &Value, hosts: &mut Vec<Host>, seen: &mut Vec<String>) -> bool {
+    let mut changed = false;
+    let mut put = |public: &str, via: &str, name: &str, windows: bool, claude: &str| {
+        let id = if via.is_empty() { public.to_string() } else { format!("{public}/{via}") };
+        if seen.contains(&id) || !plain_words(public, via) {
+            return;
+        }
+        seen.push(id);
+        changed = true;
+        let taken = |n: &str| hosts.iter().any(|h| h.name.trim().eq_ignore_ascii_case(n));
+        let mut name = name.trim().to_string();
+        if hosts.iter().any(|h| h.link() == Some((public, via))) || name.is_empty() || (!via.is_empty() && taken(&name)) {
+            // 거쳐 가는 PC 가 이 PC 에 이미 등록되어 있으면 그것을 쓴다
+            return;
+        }
+        if taken(&name) {
+            name = (2..).map(|n| format!("{name} {n}")).find(|n| !taken(n)).unwrap_or_default();
+        }
+        let mut extra = toml::Table::new();
+        extra.insert("link".into(), toml::Value::String(public.into()));
+        if !via.is_empty() {
+            extra.insert("link_via".into(), toml::Value::String(via.into()));
+        }
+        hosts.push(Host { name, kind: "ssh".into(), host: "claudy-link".into(), user: "claudy".into(), shell: if windows { "powershell".into() } else { String::new() }, claude: claude.into(), extra, ..Default::default() });
+    };
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    for d in devices.as_array().into_iter().flatten().filter(|d| d["trusted"] == true && d["pc"].is_object()) {
+        let (public, pc) = (s(&d["public"]), &d["pc"]);
+        put(&public, "", &s(&d["name"]), pc["windows"] == true, &s(&pc["claude"]));
+        for v in pc["pcs"].as_array().into_iter().flatten() {
+            put(&public, &s(&v["name"]), &s(&v["name"]), v["windows"] == true, &s(&v["claude"]));
+        }
+    }
+    changed
+}
+
+pub fn seen_hosts(data: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir(data).join("added.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_seen(data: &Path, seen: &[String]) {
+    let _ = std::fs::write(dir(data).join("added.json"), json!(seen).to_string());
 }
 
 /// 명령줄을 한 번 실행한다. 표준 입력으로 줄 값(보안 값)은 인자에 싣지 않는다
@@ -250,6 +322,27 @@ mod tests {
         std::fs::write(enabled_file(&d), b"").unwrap();
         assert_eq!(status(&d)["state"], "실행기 꺼짐");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn approved_pcs_are_listed_once() {
+        let dev = json!([
+            {"public": "AAA", "name": "사무실 PC", "trusted": true, "pc": {"windows": true, "claude": "C:/c.exe", "pcs": [{"name": "서버", "windows": false}, {"name": "winpc"}, {"name": "x\"; rm"}]}},
+            {"public": "BBB", "name": "휴대폰", "trusted": true},
+            {"public": "CCC", "name": "모름", "trusted": false, "pc": {}},
+        ]);
+        let mut hosts = vec![Host::this_pc(), Host { name: "WinPC".into(), kind: "ssh".into(), ..Default::default() }, Host { name: "사무실 PC".into(), ..Default::default() }];
+        let mut seen = Vec::new();
+        assert!(add_hosts(&dev, &mut hosts, &mut seen));
+        assert_eq!(hosts[3..].iter().map(|h| (h.name.as_str(), h.link().unwrap())).collect::<Vec<_>>(), [("사무실 PC 2", ("AAA", "")), ("서버", ("AAA", "서버"))]);
+        assert!(hosts[3].remote_windows() && hosts[3].field_errors().is_empty());
+        let o = crate::proc::route_opts(&hosts[4]);
+        assert!(o.last().unwrap().ends_with(" dial AAA \"서버\""), "{o:?}");
+        assert_eq!(crate::routes::value(&hosts, &json!({})).as_array().unwrap().iter().filter(|r| r["name"] == "서버").count(), 0, "거쳐 온 PC 를 다시 나눠 주지 않는다");
+        // 지운 뒤에는 다시 올리지 않는다
+        hosts.truncate(1);
+        assert!(!add_hosts(&dev, &mut hosts, &mut seen));
+        assert_eq!(hosts.len(), 1);
     }
 
     #[test]
