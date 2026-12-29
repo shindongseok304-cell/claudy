@@ -404,7 +404,7 @@ window.__demo=(function(){
     'app.update_skip':()=>cmds['app.update_state'](),'app.update_seen':()=>cmds['app.update_state'](),'app.touch':()=>null,
     'app.update_install':a=>q.includes('busy')&&!a.force?{started:false,busy:['원격 화면']}:(D.upd={phase:'install'},{started:true}),
     'app.open_url':()=>({opened:true}),
-    'app.info':()=>({server:'0.7.0',version:'0.7.0',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({server:'0.8.0',version:'0.8.0',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'admin.status':()=>({on:!!D.beh.adminMode,items:/Mac/.test(navigator.platform||'')?[['files','Claude용','전체 디스크 접근 권한','폴더마다 뜨는 「접근하려고 합니다」 창이 사라집니다.'],['input','Claude용','기기 제어 및 데이터 접근','Final Cut Pro 같은 앱을 대신 조작합니다.'],['screen','Claude용','화면 기록','화면과 창을 찍어 확인합니다.'],['input','원격 접속용','기기 제어 및 데이터 접근','다른 PC에서 이 Mac을 조작합니다.'],['screen','원격 접속용','화면 기록','다른 PC에서 이 Mac의 화면을 봅니다.']].map((x,i)=>({id:x[0],who:x[1],name:x[2],what:x[3],state:i>2?'ok':q.includes('off3')?(i?'no':'ok'):'unknown'})):[{id:'account',who:'필요한 권한',name:'관리자 계정',what:'프로그램 설치와 서비스 설정에 필요합니다.',state:'ok'}],log:D.beh.adminMode?['2026-12-27 18:00:00 관리자 모드를 켰습니다']:[]}),
