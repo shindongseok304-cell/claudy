@@ -19,9 +19,16 @@ use crate::util;
 /// 바깥으로 나가는 HTTPS 요청기(운영체제 TLS). 오류 상태도 본문을 읽는다
 /// 주소가 이 PC 안이 아니면 https 만 쓴다(다른 주소로 넘겨질 때도 마찬가지)
 pub fn http(url: &str) -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    // 운영체제 TLS 는 운영체제의 인증 기관 목록을 쓴다. ureq 에 든 목록을 쓰면 Windows 가 고른 경로의 끝(GlobalSign Root CA)이 없어 구글에 닿지 못한다
+    let tls = if cfg!(feature = "native") {
+        TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier)
+    } else {
+        TlsConfig::builder().provider(TlsProvider::Rustls)
+    }
+    .build();
     let cfg = ureq::Agent::config_builder()
-        .tls_config(TlsConfig::builder().provider(if cfg!(feature = "native") { TlsProvider::NativeTls } else { TlsProvider::Rustls }).build())
+        .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
         .https_only(!util::is_loopback_url(url))
