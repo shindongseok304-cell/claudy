@@ -205,6 +205,9 @@ pub struct Peer {
 pub struct Peers {
     #[serde(default)]
     pub peers: Vec<Peer>,
+    /// 사용자가 끊은 기기. 같은 계정이어도 다시 잇지 않는다
+    #[serde(default)]
+    pub cut: std::collections::BTreeSet<String>,
 }
 
 impl Peers {
@@ -222,6 +225,7 @@ impl Peers {
 
     /// 승인한다. 서비스마다 이 PC 쪽 포트를 정해 둔다(다시 켜도 같은 포트)
     pub fn approve(&mut self, public: &str, name: &str) -> &Peer {
+        self.cut.remove(public);
         if let Some(i) = self.peers.iter().position(|p| p.public == public) {
             if !name.is_empty() {
                 self.peers[i].name = name.to_string();
@@ -248,6 +252,24 @@ impl Peers {
             }
         }
         changed
+    }
+
+    /// 같은 계정으로 로그인한 기기를 받아들인다. 끊은 기기는 빼고, 새로 들어온 기기의 이름을 돌려준다
+    pub fn join<'a>(&mut self, devices: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+        let mut new = Vec::new();
+        for (public, name) in devices {
+            if !self.trusted(public) && !self.cut.contains(public) {
+                self.approve(public, name);
+                new.push(name.to_string());
+            }
+        }
+        new
+    }
+
+    /// 끊는다. 다시 이을 때까지 같은 계정이어도 받지 않는다
+    pub fn cut(&mut self, public: &str) {
+        self.remove(public);
+        self.cut.insert(public.to_string());
     }
 
     pub fn remove(&mut self, public: &str) -> bool {
@@ -316,6 +338,28 @@ impl Store {
     pub fn log_path(&self) -> PathBuf {
         self.dir.join("link.log")
     }
+    /// 별명과 아직 중개 서버에 보내지 못한 별명의 열쇠
+    pub fn aliases_path(&self) -> PathBuf {
+        self.dir.join("aliases.json")
+    }
+
+    pub fn aliases(&self) -> Names {
+        std::fs::read_to_string(self.aliases_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// 별명을 붙인다. 비우면 지운다. 실행기가 같은 계정의 기기에 알린다
+    pub fn set_alias(&self, keys: &[String], name: &str) -> Result<(), String> {
+        let (mut n, name) = (self.aliases(), crate::proto::clean_alias(name));
+        for k in keys {
+            n.names.remove(k);
+            if !name.is_empty() {
+                n.names.insert(k.clone(), name.clone());
+            }
+            n.unsent.insert(k.clone());
+        }
+        write_json(&self.aliases_path(), &n)
+    }
+
     pub fn cmd_dir(&self) -> PathBuf {
         self.dir.join("cmd")
     }
@@ -385,6 +429,27 @@ impl Store {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
             use std::io::Write;
             let _ = writeln!(f, "{} {msg}", util::now_secs());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Names {
+    pub names: crate::proto::Aliases,
+    pub unsent: std::collections::BTreeSet<String>,
+}
+
+impl Names {
+    /// 중개 서버가 아는 것을 받는다. 아직 보내지 못한 것은 이 기기의 것이 새것이다
+    pub fn take(&mut self, server: crate::proto::Aliases) {
+        let mine: Vec<_> = self.unsent.iter().map(|k| (k.clone(), self.names.get(k).cloned())).collect();
+        self.names = server;
+        for (k, v) in mine {
+            match v {
+                Some(v) => self.names.insert(k, v),
+                None => self.names.remove(&k),
+            };
         }
     }
 }

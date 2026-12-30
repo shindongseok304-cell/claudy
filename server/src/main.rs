@@ -3,6 +3,7 @@ mod claude;
 mod config;
 mod exec;
 mod jobs;
+mod names;
 mod phone;
 mod queue;
 mod safety;
@@ -62,6 +63,11 @@ impl Ctx {
             .hosts
             .iter()
             .find(|h| h.name == name)
+            .or_else(|| {
+                // 별명으로도 찾는다. 같은 PC 로 가는 길이 여럿이면 마지막에 쓴 것
+                let names = names::Names::load();
+                self.cfg.hosts.iter().filter(|h| names.alias(h).is_some_and(|a| a == name)).max_by_key(|h| names.used(h))
+            })
             .ok_or_else(|| format!("알 수 없는 host: {name} (hosts_list 로 등록 목록을 확인하라)"))
     }
 }
@@ -452,9 +458,10 @@ impl Claudy {
         Self { tool_router: Self::base_router() }
     }
 
-    #[tool(description = "등록된 호스트 목록(name, kind, 대상 주소, claude, workdir)과 설정 파일 경로, 경고를 보여준다.", annotations(read_only_hint = true, open_world_hint = false))]
+    #[tool(description = "등록된 호스트 목록(name, 별명, 컴퓨터 이름, kind, 대상 주소, claude, workdir), 같은 계정의 휴대폰, 설정 파일 경로, 경고를 보여준다.", annotations(read_only_hint = true, open_world_hint = false))]
     async fn hosts_list(&self) -> CallToolResult {
         let loaded = config::load();
+        let names = names::Names::load();
         let hosts: Vec<Value> = loaded
             .config
             .hosts
@@ -462,6 +469,8 @@ impl Claudy {
             .map(|h| {
                 json!({
                     "name": h.name,
+                    "alias": names.alias(h).unwrap_or(""),
+                    "computer": names.computer(h),
                     "kind": h.kind,
                     "target": h.target_label(),
                     "claude": h.claude_bin(),
@@ -474,6 +483,8 @@ impl Claudy {
             "config_path": loaded.path.to_string_lossy(),
             "warning": loaded.warning,
             "hosts": hosts,
+            "phones": phone::list().map(|v| v["phones"].clone()).unwrap_or_else(|_| json!([])),
+            "note": "computer 가 같은 host 는 같은 PC 로 가는 다른 길이다. host 에는 name 이나 alias 를 쓴다. phones 는 phone_read, phone_do 로 다룬다",
         })))
     }
 

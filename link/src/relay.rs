@@ -1,7 +1,7 @@
 //! 중개 서버. 같은 계정의 기기 목록을 알려 주고, 두 기기가 바깥으로 건 연결을 맞붙인다.
 //!
 //! - 기기는 로그인 토큰(ID 토큰)으로 들어온다. 서버는 서명, 발급자, 대상, 만료를 확인한다
-//! - 서버는 통로의 내용을 풀 수 없다(기기끼리 종단간 암호화). 서버가 뚫려도 기기 승인 없이는 붙지 못한다
+//! - 서버는 통로의 내용을 풀 수 없다(기기끼리 종단간 암호화). 같은 계정의 기기는 저절로 이어지므로, 로그인 토큰 검사가 기기를 가르는 문이다
 //! - 계정 번호(sub)는 해시로만 보관하고, 전자우편과 토큰은 보관하지 않는다
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::idp::{Identity, Verifier, verify_any};
-use crate::proto::{DeviceInfo, FromRelay, Join, KEEP, ToRelay};
+use crate::proto::{Aliases, DeviceInfo, FromRelay, Join, KEEP, ToRelay};
 use crate::util;
 
 type WsS = WebSocketStream<TcpStream>;
@@ -60,7 +60,11 @@ struct Dev {
 struct Account {
     devices: BTreeMap<String, Dev>,
     revoked: BTreeSet<String>,
+    aliases: Aliases,
 }
+
+/// 한 계정에 두는 별명의 수
+const MAX_ALIASES: usize = 128;
 
 struct Pending {
     account: String,
@@ -94,6 +98,8 @@ struct SavedAccount {
     devices: Vec<SavedDev>,
     #[serde(default)]
     revoked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Aliases::is_empty")]
+    aliases: Aliases,
 }
 
 struct Shared {
@@ -117,6 +123,7 @@ impl Shared {
                 acc.devices.insert(d.public, Dev { name: d.name, last_seen: d.last_seen, offers: Vec::new(), keep: d.keep, live: None });
             }
             acc.revoked.extend(a.revoked);
+            acc.aliases.extend(a.aliases);
         }
     }
 
@@ -128,7 +135,7 @@ impl Shared {
                 .iter()
                 .map(|(k, a)| {
                     let devices = a.devices.iter().map(|(p, d)| SavedDev { public: p.clone(), name: d.name.clone(), last_seen: d.last_seen, keep: d.keep.clone() }).collect();
-                    (k.clone(), SavedAccount { devices, revoked: a.revoked.iter().cloned().collect() })
+                    (k.clone(), SavedAccount { devices, revoked: a.revoked.iter().cloned().collect(), aliases: a.aliases.clone() })
                 })
                 .collect()
         };
@@ -158,8 +165,18 @@ fn valid_public(p: &str) -> bool {
 fn list(acc: &Account) -> Vec<DeviceInfo> {
     acc.devices
         .iter()
-        .map(|(p, d)| DeviceInfo { public: p.clone(), name: d.name.clone(), online: d.live.is_some(), last_seen: d.last_seen, offers: d.offers.clone() })
+        .map(|(p, d)| {
+            let (name, own) = match acc.aliases.get(p) {
+                Some(a) => (a.clone(), d.name.clone()),
+                None => (d.name.clone(), String::new()),
+            };
+            DeviceInfo { public: p.clone(), name, own, online: d.live.is_some(), last_seen: d.last_seen, offers: d.offers.clone() }
+        })
         .collect()
+}
+
+fn valid_alias_key(k: &str) -> bool {
+    valid_public(k) || k.strip_prefix("pc:").is_some_and(|n| !n.is_empty() && n.len() <= 80 && !n.chars().any(char::is_control))
 }
 
 /// 계정의 접속 중인 모든 기기에 목록을 다시 보낸다
@@ -167,7 +184,7 @@ fn broadcast(acc: &Account) {
     let devices = list(acc);
     for d in acc.devices.values() {
         if let Some((_, tx)) = &d.live {
-            let _ = tx.send(FromRelay::Devices { devices: devices.clone() });
+            let _ = tx.send(FromRelay::Devices { devices: devices.clone(), aliases: Some(acc.aliases.clone()) });
         }
     }
 }
@@ -238,12 +255,12 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
                 public.clone(),
                 Dev { name: clean_name(&name), last_seen: util::now_secs(), offers: clean_offers(&offers), keep: kept, live: Some((conn, out_tx)) },
             );
-            let devices = list(acc);
+            let first = (list(acc), acc.aliases.clone());
             broadcast(acc);
-            Ok((conn, devices))
+            Ok((conn, first))
         }
     };
-    let (conn, devices) = match registered {
+    let (conn, (devices, aliases)) = match registered {
         Ok(v) => v,
         Err(m) => {
             send(&mut tx, &m).await;
@@ -252,7 +269,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
     };
     sh.save();
     eprintln!("relay: 기기 접속 계정 {} 기기 {}", &key[..8], util::fingerprint(&public));
-    if !send(&mut tx, &FromRelay::Welcome { email, exp, devices, keep }).await {
+    if !send(&mut tx, &FromRelay::Welcome { email, exp, devices, keep, aliases: Some(aliases) }).await {
         exp = 0;
     }
     while exp != 0 {
@@ -311,6 +328,23 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
                             broadcast(acc);
                         }
                     }
+                    ToRelay::Alias { keys, name } => {
+                        let name = crate::proto::clean_alias(&name);
+                        {
+                            let mut g = sh.lock();
+                            if let Some(acc) = g.accounts.get_mut(&key) {
+                                for k in keys.into_iter().take(8).filter(|k| valid_alias_key(k)) {
+                                    if name.is_empty() {
+                                        acc.aliases.remove(&k);
+                                    } else if acc.aliases.len() < MAX_ALIASES || acc.aliases.contains_key(&k) {
+                                        acc.aliases.insert(k, name.clone());
+                                    }
+                                }
+                                broadcast(acc);
+                            }
+                        }
+                        sh.save();
+                    }
                     ToRelay::Connect { rid, to } => {
                         let reply = connect(&sh, &key, &public, rid, &to);
                         if !send(&mut tx, &reply).await {
@@ -327,6 +361,7 @@ async fn control(ws: WsS, sh: Arc<Shared>) {
                                     }
                                 }
                                 acc.revoked.insert(target.clone());
+                                acc.aliases.remove(&target);
                                 broadcast(acc);
                             }
                         }

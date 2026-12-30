@@ -98,6 +98,16 @@ pub fn hostkey_cmd(h: &Host) -> Cmd {
 }
 
 /// 「연결 시험」. 이 PC 는 claude --version, ssh 는 원격에서 echo 후 claude --version 을 실행한다.
+/// 그 PC 의 컴퓨터 이름을 묻는다. 접속 길이 달라도 같은 PC 면 같은 답이 온다
+pub fn name_cmd(h: &Host) -> Cmd {
+    if h.kind.trim() != "ssh" {
+        return Cmd { program: "hostname".into(), args: vec![] };
+    }
+    let mut args = ssh_base(h, h.accept_new_host_key);
+    args.push("hostname".into());
+    Cmd { program: "ssh".into(), args }
+}
+
 pub fn test_cmd(h: &Host) -> Cmd {
     let claude = if h.claude.trim().is_empty() { "claude" } else { h.claude.trim() };
     if h.kind.trim() == "ssh" {

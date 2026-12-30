@@ -16,9 +16,10 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   login [google|naver]      구글 또는 네이버 로그인(기본 브라우저)
   logout                    로그아웃(이 PC 의 갱신 토큰 삭제)
   status [--json]           상태와 기기 목록
-  approve <확인번호|지문>   기기 승인(두 PC 에서 확인 번호가 같은지 본 뒤)
-  remove <확인번호|지문>    이 PC 의 승인 취소
+  approve <확인번호|지문>   끊은 기기를 다시 연결
+  remove <확인번호|지문>    기기를 끊는다(다시 연결할 때까지 받지 않는다)
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
+  alias <별명> <열쇠>…     별명을 붙인다. 열쇠는 기기 공개 키나 pc:컴퓨터 이름. 별명이 빈 글이면 지운다
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
   service <이름> <포트|off> 받을 때 내줄 서비스(shell, ssh, rdp, desk)
   dial <공개 키> [PC 이름]  승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다(ssh 의 ProxyCommand)
@@ -71,7 +72,7 @@ fn print_status(st: &Status) {
             d.name,
             d.fingerprint,
             if d.online { "접속 중" } else { "꺼짐" },
-            if d.trusted { "승인함" } else { "승인 대기" },
+            if d.trusted { "이어짐" } else { "끊음" },
             d.code,
             ports.join(" ")
         );
@@ -96,6 +97,13 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     let arg = |n: usize| rest.get(n).cloned().unwrap_or_default();
     match cmd {
         "agent" => {
+            agent::NOTIFY.store(true, std::sync::atomic::Ordering::Relaxed);
+            // 이전 판에서 로그인해 둔 PC 도 서로 오갈 수 있게 한다. 사용자가 직접 끈 받기는 그대로 둔다
+            let mut s = store.settings();
+            if store.refresh_token().is_some() && !s.accept_chosen && !s.accept_incoming {
+                s.accept(true);
+                let _ = store.save_settings(&s);
+            }
             let (tx, rx) = tokio::sync::watch::channel(false);
             // 설정 앱이 띄운 실행기는 표준 입력이 이어져 있다. 설정 앱이 꺼지거나 새 판으로 바뀌면 입력이 끊기고 함께 끝난다
             let parent = rest.iter().any(|a| a == "--with-parent");
@@ -136,7 +144,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 store.secrets.delete(store::SECRET_REFRESH);
                 now.provider = p.kind.into();
             }
-            // 로그인만 하면 서로 오갈 수 있게 받기를 켠다. 그래도 번호를 맞춰 승인한 기기만 들어온다
+            // 로그인만 하면 같은 계정의 기기끼리 서로 오갈 수 있게 받기를 켠다
             if !now.accept_chosen && !now.accept_incoming {
                 now.accept(true);
                 store.log("원격 접속 받기 켬(로그인)");
@@ -191,17 +199,17 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let mut peers = store.peers();
             peers.approve(&d.public, &d.name);
             store.save_peers(&peers)?;
-            store.log(&format!("기기 승인 {} [{}]", d.name, d.fingerprint));
-            println!("{} [{}] 를 승인했습니다. 상대 PC 에서도 이 PC 를 승인해야 연결됩니다.", d.name, d.fingerprint);
+            store.log(&format!("기기 다시 연결 {} [{}]", d.name, d.fingerprint));
+            println!("{} [{}] 를 다시 연결했습니다.", d.name, d.fingerprint);
             Ok(())
         }
         "remove" => {
             let d = pick(&read_status(&store).devices, &arg(1))?;
             let mut peers = store.peers();
-            peers.remove(&d.public);
+            peers.cut(&d.public);
             store.save_peers(&peers)?;
-            store.log(&format!("기기 승인 취소 {} [{}]", d.name, d.fingerprint));
-            println!("{} [{}] 의 승인을 취소했습니다.", d.name, d.fingerprint);
+            store.log(&format!("기기 끊음 {} [{}]", d.name, d.fingerprint));
+            println!("{} [{}] 를 끊었습니다.", d.name, d.fingerprint);
             Ok(())
         }
         "forget" => {
@@ -220,6 +228,13 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             store.log(&format!("등록 해제 요청 [{}]", util::fingerprint(&public)));
             println!("[{}] 의 등록 해제를 요청했습니다. 실행기가 중개 서버에 전합니다.", util::fingerprint(&public));
             Ok(())
+        }
+        "alias" => {
+            let keys: Vec<String> = rest.iter().skip(1).filter(|k| !k.trim().is_empty()).map(|k| k.strip_prefix("pc:").map(claudy_link::proto::machine_key).unwrap_or_else(|| k.clone())).collect();
+            if keys.is_empty() {
+                return Err("alias <별명> <열쇠>…".into());
+            }
+            store.set_alias(&keys, &arg(1))
         }
         "accept" => {
             let mut s = store.settings();
@@ -292,7 +307,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let public = store.reset_device()?;
             agent::clear_revoked(&store);
             store.log("기기 키를 새로 만듦");
-            println!("기기 키를 새로 만들었습니다 [{}]. 다른 기기에서 다시 승인해야 합니다.", util::fingerprint(&public));
+            println!("기기 키를 새로 만들었습니다 [{}]. 같은 계정으로 로그인하면 다시 연결됩니다.", util::fingerprint(&public));
             Ok(())
         }
         "relay" => {

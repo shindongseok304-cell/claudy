@@ -194,6 +194,8 @@ pub fn status(data: &Path) -> Value {
     } else if now.saturating_sub(updated) > 60 {
         v["state"] = json!("실행기 꺼짐");
     }
+    // 별명은 로그인하지 않아도 이 PC 에서 쓴다
+    v["aliases"] = std::fs::read_to_string(dir(data).join("aliases.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|a| a["names"].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     v["installed"] = json!(installed);
     v["enabled"] = json!(on);
     v["log"] = json!(tail(&dir(data).join("link.log"), 12));
@@ -247,6 +249,20 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
             agent.apply(data);
             Ok(status(data))
         }
+        "link.alias" => {
+            let name = arg(args, "name");
+            if name.chars().any(|c| c.is_control()) {
+                return Err("별명에 쓸 수 없는 글자가 있습니다".into());
+            }
+            let keys: Vec<&str> = args["keys"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            for k in &keys {
+                safe(k)?;
+            }
+            let mut a = vec!["alias", name.as_str()];
+            a.extend(&keys);
+            cli(&a, None)?;
+            Ok(status(data))
+        }
         "link.approve" | "link.remove" | "link.forget" => {
             let key = arg(args, "key");
             cli(&[&cmd[5..], safe(&key)?], None)?;
@@ -289,7 +305,7 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
             let public = arg(args, "public");
             let dev = st["devices"].as_array().and_then(|a| a.iter().find(|d| d["public"] == public.as_str())).ok_or("기기를 찾을 수 없습니다")?;
             if dev["trusted"] != true {
-                return Err("먼저 기기를 승인하세요".into());
+                return Err("끊은 기기입니다. 「다시 연결」을 먼저 누르세요".into());
             }
             let port = dev["ports"]["rdp"].as_u64().ok_or("이 기기로 가는 원격 화면 통로가 없습니다")?;
             if !cfg!(windows) {

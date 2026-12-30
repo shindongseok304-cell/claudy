@@ -163,6 +163,8 @@ pub fn host_json(h: &Host) -> Value {
         "identity_file": h.identity_file,
         "accept_new_host_key": h.accept_new_host_key,
         "claude_permissions": h.claude_permissions,
+        "link": h.link().map(|l| l.0).unwrap_or(""),
+        "link_via": h.link().map(|l| l.1).unwrap_or(""),
         "startup": h.startup,
         "run_as_root": h.run_as_root,
         "jump": h.jump,
@@ -744,6 +746,33 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             let name = crate::terminal::import_bg(&dir, std::path::Path::new(&arg_str(args, "path")))?;
             Ok(json!({"name": name}))
         }
+        // 접속한 PC 의 컴퓨터 이름을 적어 둔다. 같은 PC 로 가는 길을 한 줄로 묶고, 처음 접속한 PC 의 별명을 묻는 데 쓴다
+        "machines.get" => Ok(machines(&lock(st).dd.dir)),
+        "machines.meet" => {
+            let (h, dir) = {
+                let s = lock(st);
+                (pick_host(&s, args)?, s.dd.dir.clone())
+            };
+            let r = proc::can_connect(&h).map(|_| proc::run(&proc::name_cmd(&h)));
+            let name = r.ok().filter(|r| r.code == Some(0)).map(|r| computer(&r.out)).unwrap_or_default();
+            let _g = lock(st);
+            let mut m = machines(&dir);
+            if !name.is_empty() {
+                m[&h.name]["machine"] = json!(name);
+            }
+            m[&h.name]["used"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+            save_machines(&dir, &m)?;
+            Ok(m)
+        }
+        "machines.named" => {
+            let s = lock(st);
+            let mut m = machines(&s.dd.dir);
+            for n in args["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                m[n]["named"] = json!(true);
+            }
+            save_machines(&s.dd.dir, &m)?;
+            Ok(m)
+        }
         "terminal.open" => {
             let (h, hosts, dir) = {
                 let s = lock(st);
@@ -790,7 +819,22 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-/// 앱이 켜져 있는 동안 승인한 PC 를 목록에 올린다
+fn machines(dir: &std::path::Path) -> Value {
+    fs::read_to_string(dir.join("machines.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+fn save_machines(dir: &std::path::Path, m: &Value) -> Result<(), String> {
+    fs::write(dir.join("machines.json"), m.to_string()).map_err(|e| format!("저장하지 못했습니다: {e}"))
+}
+
+/// hostname 의 답에서 컴퓨터 이름만. 도메인은 뺀다
+fn computer(out: &str) -> String {
+    let n = out.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").split('.').next().unwrap_or("");
+    let ok = n.len() <= 64 && !n.eq_ignore_ascii_case("localhost") && n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if ok { n.to_string() } else { String::new() }
+}
+
+/// 앱이 켜져 있는 동안 연결된 PC 를 목록에 올린다
 pub fn spawn_link_hosts(st: Shared) {
     std::thread::spawn(move || {
         let mut last = Value::Null;
@@ -829,7 +873,7 @@ fn cmd_link_add_host(st: &Shared, args: &Value) -> Result<Value, String> {
         .and_then(|a| a.iter().find(|d| d["public"] == public.as_str()))
         .ok_or("기기를 찾을 수 없습니다")?;
     if dev["trusted"] != true {
-        return Err("먼저 기기를 승인하세요".into());
+        return Err("끊은 기기입니다. 「다시 연결」을 먼저 누르세요".into());
     }
     let port = dev["ports"]["ssh"].as_u64().ok_or("이 기기로 가는 통로 포트가 없습니다")?;
     let user = arg_str(args, "user");

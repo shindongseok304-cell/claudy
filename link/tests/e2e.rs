@@ -201,7 +201,6 @@ async fn two_devices_same_account_talk_both_ways() {
     let code_a = &sa.devices.iter().find(|d| d.public == b.public).unwrap().code;
     let code_b = &sb.devices.iter().find(|d| d.public == a.public).unwrap().code;
     assert_eq!(code_a, code_b);
-    assert!(!sa.devices[0].trusted);
     assert_eq!(sa.email, "mock-shin@mock.invalid");
     let a_to_b = approve(&a, &b, "pc-b").await;
     let b_to_a = approve(&b, &a, "pc-a").await;
@@ -216,23 +215,30 @@ async fn two_devices_same_account_talk_both_ways() {
     assert_eq!((x, y, z), (3, 4, 5));
 }
 
+/// 로그인만 하면 승인 없이 양쪽으로 오간다. 끊은 기기와 꺼 둔 받기는 그대로 막힌다
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn login_alone_does_not_grant_access() {
+async fn login_connects_devices_until_cut() {
     let net = net(MockOpts::default(), "mock-client").await;
     let a = device(&net, "pc-a", "shin").await;
     let b = device(&net, "pc-b", "shin").await;
-    let eb = echo_server().await;
+    let (ea, eb) = (echo_server().await, echo_server().await);
+    serve_on(&a, ea, true);
     serve_on(&b, eb, true);
-    wait(&a.store, "a 가 b 를 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == b.public && d.online)).await;
-    // a 만 b 를 승인했다. b 는 a 를 승인하지 않았다 → 붙지 않는다
-    let a_to_b = approve(&a, &b, "pc-b").await;
-    assert_eq!(round_trip(a_to_b, b"should not pass").await, 0);
-    // b 가 a 를 승인해도, b 가 받기를 꺼 두면 붙지 않는다
-    approve(&b, &a, "pc-a").await;
+    let port = async |x: &Device, y: &Device| {
+        wait(&x.store, "저절로 연결됨", |s| s.devices.iter().any(|d| d.public == y.public && d.online && d.trusted && d.ports.contains_key("ssh"))).await;
+        // 한 컴퓨터에서 두 기기를 흉내 내므로 통로의 포트만 겹치지 않게 바꾼다
+        let (mut p, port) = (x.store.peers(), free_port().await);
+        p.peers[0].ports = BTreeMap::from([("ssh".to_string(), port)]);
+        x.store.save_peers(&p).unwrap();
+        port
+    };
+    let (a_to_b, b_to_a) = (port(&a, &b).await, port(&b, &a).await);
+    assert_eq!(round_trip(a_to_b, b"no approval").await, 11);
+    assert_eq!(round_trip(b_to_a, b"both ways").await, 9);
+    // 받기를 끄면 붙지 않고, 켜면 붙는다
     serve_on(&b, eb, false);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(round_trip(a_to_b, b"still closed").await, 0);
-    // 받기를 켜면 붙는다
+    assert_eq!(round_trip(a_to_b, b"closed").await, 0);
     serve_on(&b, eb, true);
     assert_eq!(round_trip(a_to_b, b"open now").await, 8);
     // 허용하지 않은 서비스는 거절한다(b 는 ssh 만 내준다)
@@ -241,11 +247,17 @@ async fn login_alone_does_not_grant_access() {
     peers.peers[0].ports.insert("rdp".into(), rdp);
     a.store.save_peers(&peers).unwrap();
     assert_eq!(round_trip(rdp, b"no rdp").await, 0);
-    // b 가 승인을 취소하면 다시 붙지 않는다
+    // 끊으면 다시 로그인하거나 기기 목록이 새로 와도 붙지 않는다
     let mut pb = b.store.peers();
-    pb.remove(&a.public);
+    pb.cut(&a.public);
     b.store.save_peers(&pb).unwrap();
-    assert_eq!(round_trip(a_to_b, b"revoked").await, 0);
+    let _c = device(&net, "pc-c", "shin").await;
+    let st = wait(&b.store, "새 기기만 연결", |s| s.devices.len() == 2 && s.devices.iter().any(|d| d.name == "pc-c" && d.trusted)).await;
+    assert!(!st.devices.iter().find(|d| d.public == a.public).unwrap().trusted);
+    assert_eq!(round_trip(a_to_b, b"cut").await, 0);
+    // 다시 연결
+    approve(&b, &a, "pc-a").await;
+    assert_eq!(round_trip(a_to_b, b"again").await, 5);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -550,7 +562,10 @@ async fn approved_pcs_open_each_other_without_password() {
         p.peers[0].ports = BTreeMap::from([("shell".to_string(), free_port().await)]);
         x.store.save_peers(&p).unwrap();
     };
-    // 한쪽만 승인하면 열리지 않는다
+    // 상대가 끊었으면 열리지 않는다
+    let mut p = b.store.peers();
+    p.cut(&a.public);
+    b.store.save_peers(&p).unwrap();
     trust(&a, &b).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let r = ssh(&a, &b.public, "", &["echo no"], vec![]).await;
@@ -604,8 +619,10 @@ async fn approved_pcs_open_each_other_without_password() {
     let _ = tokio::time::timeout(Duration::from_secs(8), s.read_to_end(&mut got)).await.expect("닫지 않음");
     assert!(got.is_empty());
 
-    // 승인을 거두면 막힌다
-    b.store.save_peers(&Default::default()).unwrap();
+    // 끊으면 막힌다
+    let mut p = b.store.peers();
+    p.cut(&a.public);
+    b.store.save_peers(&p).unwrap();
     let r = ssh(&a, &b.public, "", &["echo no"], vec![]).await;
     assert!(!r.status.success() && r.stdout.is_empty());
 }

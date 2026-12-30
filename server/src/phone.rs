@@ -41,10 +41,10 @@ pub fn list() -> Result<Value, String> {
         .filter(|d| takes(d))
         .map(|d| {
             json!({ "name": d["name"], "online": d["online"], "ready": d["online"] == true && d["trusted"] == true,
-                "todo": if d["trusted"] == true { "" } else { "이 PC 의 Claudy 「계정」에서 이 휴대폰을 승인해야 합니다" } })
+                "todo": if d["trusted"] == true { "" } else { "이 PC 에서 끊은 휴대폰입니다. Claudy 의 「계정」에서 「다시 연결」을 누르면 됩니다" } })
         })
         .collect();
-    Ok(json!({ "phones": l, "note": if l.is_empty() { "조작을 받는 휴대폰이 없습니다. 휴대폰 Claudy 의 「권한」에서 「PC 에서 이 휴대폰 조작」을 켜고 이 PC 를 허락해야 합니다" } else { "" } }))
+    Ok(json!({ "phones": l, "note": if l.is_empty() { "조작을 받는 휴대폰이 없습니다. 휴대폰 Claudy 의 「권한」에서 「PC 에서 이 휴대폰 조작」을 켜고 접근성 권한을 주어야 합니다" } else { "" } }))
 }
 
 fn pick(d: &Path, name: Option<&str>) -> Result<(String, u16), String> {
@@ -56,9 +56,9 @@ fn pick(d: &Path, name: Option<&str>) -> Result<(String, u16), String> {
         _ => return Err("휴대폰이 여러 대입니다. device 에 이름을 넣으세요".into()),
     };
     if one["trusted"] != true {
-        return Err("이 PC 의 Claudy 「계정」에서 이 휴대폰을 먼저 승인하세요".into());
+        return Err("이 PC 에서 끊은 휴대폰입니다. Claudy 의 「계정」에서 「다시 연결」을 누르세요".into());
     }
-    let port = one["ports"]["phone"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or("이 휴대폰의 통로가 없습니다. 「계정」에서 승인을 지웠다가 다시 승인하세요")?;
+    let port = one["ports"]["phone"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or("이 휴대폰의 통로가 없습니다. 「계정」에서 끊었다가 다시 연결하세요")?;
     if one["online"] != true {
         return Err("휴대폰이 접속해 있지 않습니다. 휴대폰이 켜져 있고 인터넷에 연결되어 있는지 확인하세요".into());
     }
@@ -194,7 +194,7 @@ mod tests {
         };
         assert_eq!(at(json!([dev("PC", true, true, json!(["ssh"])), dev("폰", true, true, p.clone())]), None).unwrap(), ("폰".into(), 5));
         assert!(at(json!([dev("PC", true, true, json!(["ssh"]))]), None).is_err());
-        assert!(at(json!([dev("폰", true, false, p.clone())]), None).unwrap_err().contains("승인"));
+        assert!(at(json!([dev("폰", true, false, p.clone())]), None).unwrap_err().contains("다시 연결"));
         assert!(at(json!([dev("폰", false, true, p.clone())]), None).unwrap_err().contains("접속해"));
         let two = json!([dev("가", true, true, p.clone()), dev("나", true, true, p)]);
         assert!(at(two.clone(), None).unwrap_err().contains("여러"));

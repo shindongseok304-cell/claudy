@@ -3,7 +3,7 @@
 //!
 //! 들어오는 통로는 다음을 모두 만족해야 열린다.
 //! 1. 이 PC 에서 「원격 접속 받기」를 켰다(기본 꺼짐)
-//! 2. 상대 기기 키가 이 PC 의 승인 목록에 있다(핸드셰이크로 확인한 키)
+//! 2. 상대 기기 키가 이 PC 의 연결 목록에 있다(핸드셰이크로 확인한 키). 같은 계정의 기기는 저절로 들어가고, 사용자가 끊으면 빠진다
 //! 3. 요청한 서비스가 이 PC 의 허용 서비스에 있다
 
 use std::collections::{BTreeMap, HashMap};
@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::noise;
 use crate::phone;
 use crate::oauth::{self, Provider, RefreshError};
-use crate::proto::{DeviceInfo, FromRelay, Join, ToRelay};
+use crate::proto::{Aliases, DeviceInfo, FromRelay, Join, ToRelay};
 use crate::store::{Peers, REACH, SERVICES, SHELL, Settings, Store};
 use crate::util;
 
@@ -30,6 +30,9 @@ pub struct StatusDevice {
     pub public: String,
     pub fingerprint: String,
     pub name: String,
+    /// 별명을 붙였으면 그 기기가 스스로 알린 이름
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub own: String,
     pub online: bool,
     /// 이 PC 가 승인한 기기인가
     pub trusted: bool,
@@ -78,6 +81,9 @@ pub struct Status {
     pub accept_incoming: bool,
     pub services: BTreeMap<String, u16>,
     pub devices: Vec<StatusDevice>,
+    /// 같은 계정이 함께 쓰는 별명
+    #[serde(default)]
+    pub aliases: Aliases,
     pub updated: u64,
     pub pid: u32,
     /// 이 실행 파일. 설정 앱과 서버가 ssh 의 ProxyCommand 로 쓴다
@@ -151,6 +157,9 @@ pub fn clear_revoked(store: &Store) {
 }
 
 fn base_status(store: &Store, public: &str, s: &Settings, state: &str, detail: &str) -> Status {
+    let aliases = store.aliases().names;
+    let mut devices = device_rows(public, &[], &store.peers());
+    rename(&mut devices, &aliases);
     Status {
         state: state.into(),
         detail: detail.into(),
@@ -158,14 +167,27 @@ fn base_status(store: &Store, public: &str, s: &Settings, state: &str, detail: &
         relay: s.relay(),
         public: public.into(),
         fingerprint: util::fingerprint(public),
-        name: s.name(),
+        name: aliases.get(public).cloned().unwrap_or_else(|| s.name()),
         accept_incoming: s.accept_incoming,
         services: s.services.clone(),
         updated: util::now_secs(),
         pid: std::process::id(),
         exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
-        devices: device_rows(public, &[], &store.peers()),
+        devices,
+        aliases,
         ..Default::default()
+    }
+}
+
+/// 별명을 모르는 중개 서버이거나 아직 보내지 못했어도 이 기기에서는 별명으로 보인다
+fn rename(rows: &mut [StatusDevice], names: &Aliases) {
+    for d in rows {
+        if let Some(a) = names.get(&d.public).filter(|a| **a != d.name) {
+            if d.own.is_empty() {
+                d.own = d.name.clone();
+            }
+            d.name = a.clone();
+        }
     }
 }
 
@@ -180,6 +202,7 @@ fn device_rows(me: &str, relay: &[DeviceInfo], peers: &Peers) -> Vec<StatusDevic
                 public: d.public.clone(),
                 fingerprint: util::fingerprint(&d.public),
                 name: d.name.clone(),
+                own: d.own.clone(),
                 online: d.online,
                 trusted: p.is_some(),
                 code: util::pair_code(me, &d.public),
@@ -195,6 +218,7 @@ fn device_rows(me: &str, relay: &[DeviceInfo], peers: &Peers) -> Vec<StatusDevic
                 public: p.public.clone(),
                 fingerprint: util::fingerprint(&p.public),
                 name: p.name.clone(),
+                own: String::new(),
                 online: false,
                 trusted: true,
                 code: util::pair_code(me, &p.public),
@@ -205,6 +229,68 @@ fn device_rows(me: &str, relay: &[DeviceInfo], peers: &Peers) -> Vec<StatusDevic
         }
     }
     rows
+}
+
+/// 같은 계정으로 로그인한 기기는 따로 승인하지 않아도 서로 잇는다. 중개 서버는 구글·네이버가 확인한 계정의 기기만 알려 준다
+fn join(ctx: &Ctx, devices: &[DeviceInfo]) -> bool {
+    let mut peers = ctx.store.peers();
+    let first = peers.peers.is_empty();
+    // 계정에서 등록 해제했거나 다른 계정의 기기는 뺀다. 꺼진 기기는 목록에 남아 있다
+    let had = peers.peers.len();
+    peers.peers.retain(|p| devices.iter().any(|d| d.public == p.public));
+    let gone = had != peers.peers.len();
+    let new = peers.join(devices.iter().filter(|d| d.public != ctx.public).map(|d| (d.public.as_str(), d.name.as_str())));
+    if (new.is_empty() && !gone) || ctx.store.save_peers(&peers).is_err() {
+        return false;
+    }
+    if new.is_empty() {
+        return true;
+    }
+    ctx.store.log(&format!("같은 계정의 기기와 연결됨 {}", new.join(", ")));
+    // 처음 로그인했을 때는 알릴 새 기기가 아니다
+    if !first {
+        notify(&format!("새 기기가 연결되었습니다: {}", new.join(", ")));
+    }
+    true
+}
+
+/// 화면 알림. 명령줄로 띄운 실행기만 켠다(시험은 알리지 않는다)
+pub static NOTIFY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 기기 이름은 다른 기기가 정한 글이라 스크립트에 끼우지 않고 인자나 환경 변수로만 넘긴다
+fn notify(text: &str) {
+    if !NOTIFY.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut c;
+    if cfg!(target_os = "macos") {
+        c = std::process::Command::new("/usr/bin/osascript");
+        c.args(["-e", "on run a", "-e", "display notification (item 1 of a) with title \"Claudy\"", "-e", "end run", "--", text]);
+    } else if cfg!(windows) {
+        c = std::process::Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", "$m=[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];$x=$m::GetTemplateContent(1);$t=$x.GetElementsByTagName('text');$null=$t[0].AppendChild($x.CreateTextNode('Claudy'));$null=$t[1].AppendChild($x.CreateTextNode($env:CLAUDY_NOTE));$m::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))"]).env("CLAUDY_NOTE", text);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+    } else {
+        c = std::process::Command::new("notify-send");
+        c.args(["--", "Claudy", text]);
+    }
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    if let Ok(mut p) = c.spawn() {
+        std::thread::spawn(move || p.wait());
+    }
+}
+
+fn learn(store: &Store, server: Aliases) {
+    let old = store.aliases();
+    let mut n = old.clone();
+    n.take(server);
+    if n != old {
+        let _ = crate::store::write_json(&store.aliases_path(), &n);
+    }
 }
 
 fn write_status(store: &Store, st: &Status) {
@@ -356,6 +442,7 @@ impl Session {
         let mut st = base_status(&self.ctx.store, &self.ctx.public, s, "연결됨", "");
         st.email = self.email.clone();
         st.devices = device_rows(&self.ctx.public, &self.devices, &self.ctx.store.peers());
+        rename(&mut st.devices, &st.aliases);
         let pcs = self.ctx.pcs.lock().unwrap_or_else(|p| p.into_inner());
         for d in st.devices.iter_mut().filter(|d| d.trusted) {
             d.pc = pcs.get(&d.public).and_then(|p| p.1.clone());
@@ -465,6 +552,9 @@ async fn session(
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut ticks = 0u64;
     let mut welcomed = false;
+    // 중개 서버가 별명을 아는 판인가. 모르면 보내지 않고 두었다가 바뀐 뒤 보낸다
+    let mut shared = false;
+    let mut named = stamp(&ctx.store.aliases_path());
     let (asked_tx, mut asked) = mpsc::unbounded_channel();
     let end = loop {
         tokio::select! {
@@ -497,16 +587,29 @@ async fn session(
                 };
                 let Ok(m) = serde_json::from_str::<FromRelay>(text.as_str()) else { continue };
                 match m {
-                    FromRelay::Welcome { email, devices, .. } => {
+                    FromRelay::Welcome { email, devices, aliases, .. } => {
                         welcomed = true;
+                        if let Some(a) = aliases {
+                            shared = true;
+                            learn(&ctx.store, a);
+                        }
+                        join(&ctx, &devices);
                         sess.email = email;
                         sess.devices = devices;
                         sess.reconcile();
                         sess.publish(&settings);
                         ctx.store.log("중개 서버에 연결됨");
                     }
-                    FromRelay::Devices { devices } => {
-                        sess.devices = devices;
+                    FromRelay::Devices { devices, aliases } => {
+                        if let Some(a) = aliases {
+                            learn(&ctx.store, a);
+                        }
+                        if join(&ctx, &devices) {
+                            sess.devices = devices;
+                            sess.reconcile();
+                        } else {
+                            sess.devices = devices;
+                        }
                         sess.publish(&settings);
                     }
                     FromRelay::Chan { rid, id, token, peer, initiator } => {
@@ -548,6 +651,23 @@ async fn session(
                 if now != seen {
                     seen = now;
                     sess.reconcile();
+                    if welcomed {
+                        sess.publish(&settings);
+                    }
+                }
+                if shared {
+                    let mut n = ctx.store.aliases();
+                    if !n.unsent.is_empty() {
+                        for k in std::mem::take(&mut n.unsent) {
+                            let m = ToRelay::Alias { name: n.names.get(&k).cloned().unwrap_or_default(), keys: vec![k] };
+                            let _ = tx.send(Message::text(serde_json::to_string(&m).unwrap_or_default())).await;
+                        }
+                        let _ = crate::store::write_json(&ctx.store.aliases_path(), &n);
+                    }
+                }
+                let at = stamp(&ctx.store.aliases_path());
+                if at != named {
+                    named = at;
                     if welcomed {
                         sess.publish(&settings);
                     }
@@ -643,7 +763,7 @@ async fn outgoing(ctx: &Ctx, mut tcp: TcpStream, peer: &str, service: &str) -> R
     // 승인하지 않은 상대는 답 없이 넘어가므로 때를 정해 둔다
     let opened = tokio::time::timeout(Duration::from_secs(15), open(ctx, peer, &q))
         .await
-        .unwrap_or_else(|_| Err("상대가 답하지 않습니다. 상대 기기의 Claudy 「계정」에서 이 PC 를 승인했는지 확인하세요".into()));
+        .unwrap_or_else(|_| Err("상대가 답하지 않습니다. 상대 기기의 Claudy 「계정」에서 이 PC 를 끊지 않았는지 확인하세요".into()));
     if service == SHELL {
         // dial 이 까닭을 화면에 보일 수 있게 결과를 한 줄로 먼저 알린다
         let l = opened.as_ref().map(|_| "ok".to_string()).unwrap_or_else(|e| e.replace('\n', " "));
@@ -667,7 +787,7 @@ async fn read_line<S: AsyncRead + Unpin>(s: &mut S) -> Result<String, String> {
 /// 승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다. ssh 가 ProxyCommand 로 부른다
 pub async fn dial(store: &Store, public: &str, via: &str) -> Result<(), String> {
     let peers = store.peers();
-    let peer = peers.get(public).ok_or("승인하지 않은 기기입니다. Claudy 의 「계정」에서 승인하세요")?;
+    let peer = peers.get(public).ok_or("연결되지 않은 기기입니다. Claudy 의 「계정」에서 「다시 연결」을 누르세요")?;
     let port = *peer.ports.get(SHELL).ok_or("이 기기로 가는 통로가 없습니다. Claudy 를 다시 켜세요")?;
     if via.contains('\n') {
         return Err("PC 이름이 올바르지 않습니다".into());
@@ -818,9 +938,9 @@ mod tests {
         peers.approve("B", "pc-b");
         peers.approve("GONE", "old");
         let relay = vec![
-            DeviceInfo { public: "ME".into(), name: "me".into(), online: true, last_seen: 0, offers: vec![] },
-            DeviceInfo { public: "B".into(), name: "pc-b".into(), online: true, last_seen: 0, offers: vec!["ssh".into()] },
-            DeviceInfo { public: "C".into(), name: "new".into(), online: true, last_seen: 0, offers: vec![] },
+            DeviceInfo { public: "ME".into(), name: "me".into(), online: true, last_seen: 0, own: String::new(), offers: vec![] },
+            DeviceInfo { public: "B".into(), name: "pc-b".into(), online: true, last_seen: 0, own: String::new(), offers: vec!["ssh".into()] },
+            DeviceInfo { public: "C".into(), name: "new".into(), online: true, last_seen: 0, own: String::new(), offers: vec![] },
         ];
         let rows = device_rows("ME", &relay, &peers);
         assert_eq!(rows.len(), 3);
