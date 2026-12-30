@@ -575,6 +575,23 @@ async fn approved_pcs_open_each_other_without_password() {
     // 화면이 있는 접속
     let t = ssh(&a, &b.public, "", &["-tt", "tty; exit 3"], vec![]).await;
     assert!(t.status.code() == Some(3) && String::from_utf8_lossy(&t.stdout).contains("/dev/"), "{t:?}");
+    // 실제 scp 로 보내고 받는다. 다 보내면 성공으로 끝난다
+    let dir = a.store.dir.join("scp");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (src, there, back) = (dir.join("a.bin"), dir.join("b.bin"), dir.join("c.bin"));
+    std::fs::write(&src, &big).unwrap();
+    let scp = async |from: String, to: String| {
+        let proxy = format!("ProxyCommand=\"{}\" --dir \"{}\" --file-secrets dial {} \"\"", env!("CARGO_BIN_EXE_claudy-link"), a.store.dir.display(), b.public);
+        let mut c = tokio::process::Command::new("scp");
+        c.args(["-q", "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", &proxy, &from, &to]).kill_on_drop(true);
+        tokio::time::timeout(Duration::from_secs(30), c.output()).await.expect("scp 가 끝나지 않음").unwrap()
+    };
+    let far = |p: &std::path::Path| format!("claudy@claudy-link:{}", p.display());
+    let r = scp(src.display().to_string(), far(&there)).await;
+    assert!(r.status.success() && std::fs::read(&there).unwrap() == big, "{r:?}");
+    let r = scp(far(&there), back.display().to_string()).await;
+    assert!(r.status.success() && std::fs::read(&back).unwrap() == big, "{r:?}");
+    assert!(!scp(far(&dir.join("없음")), back.display().to_string()).await.status.success());
     // 목록에 없는 PC
     let r = ssh(&a, &b.public, "모름", &["echo no"], vec![]).await;
     assert!(String::from_utf8_lossy(&r.stderr).contains("목록에 없습니다"), "{r:?}");

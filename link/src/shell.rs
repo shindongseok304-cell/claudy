@@ -206,9 +206,35 @@ impl Handler for Guest {
             };
         }
         session.channel_success(id)?;
-        russh_sftp::server::run(ch.into_stream(), Files::default()).await;
+        let (near, far) = tokio::io::duplex(256 * 1024);
+        russh_sftp::server::run(far, Files::default()).await;
+        tokio::spawn(files(ch, near));
         Ok(())
     }
+}
+
+/// 파일 통로를 끝까지 잇고 끝난 값을 보낸다. 끝난 값이 없으면 scp 는 다 보내고도 실패로 안다
+async fn files(ch: Channel<Msg>, near: tokio::io::DuplexStream) {
+    let (mut from, to) = ch.split();
+    let (mut out, mut put) = tokio::io::split(near);
+    let input = async {
+        while let Some(m) = from.wait().await {
+            match m {
+                ChannelMsg::Data { data } => {
+                    if put.write_all(&data).await.is_err() {
+                        break;
+                    }
+                }
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let _ = put.shutdown().await;
+    };
+    let _ = tokio::join!(input, to.data(&mut out));
+    let _ = to.exit_status(0).await;
+    let _ = to.eof().await;
+    let _ = to.close().await;
 }
 
 fn home() -> PathBuf {
