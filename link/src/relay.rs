@@ -155,7 +155,7 @@ fn clean_name(s: &str) -> String {
 }
 
 fn clean_offers(v: &[String]) -> Vec<String> {
-    v.iter().filter(|s| crate::store::REACH.contains(&s.as_str()) || *s == crate::store::SHELL).cloned().collect()
+    v.iter().filter(|s| crate::store::REACH.contains(&s.as_str()) || *s == crate::store::SHELL || *s == crate::phone::MOBILE).cloned().collect()
 }
 
 fn valid_public(p: &str) -> bool {

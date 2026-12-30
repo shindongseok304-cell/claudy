@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const SERVICE: &str = "phone";
+/// 휴대기기라는 표시. 접속을 받는 서비스가 아니고, 목록에서 PC 와 나누어 보이는 데만 쓴다
+pub const MOBILE: &str = "mobile";
 const MAX_JSON: usize = 4 << 20;
 const MAX_BODY: usize = 16 << 20;
 

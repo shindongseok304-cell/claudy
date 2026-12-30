@@ -97,7 +97,7 @@ fn reason(err: &str) -> String {
         return "서버가 열쇠를 받지 않았습니다. PC의 「비밀번호로 키 등록」 을 먼저 하세요".into();
     }
     if l.contains("Host key verification failed") {
-        return "처음 접속하는 서버입니다. 「PC」의 그 PC 화면에서 「SSH 키」를 열어 호스트 키를 먼저 등록하세요".into();
+        return "처음 접속하는 서버입니다. 「장치」의 그 PC 화면에서 「SSH 키」를 열어 호스트 키를 먼저 등록하세요".into();
     }
     if l.is_empty() { "sftp 가 실패했습니다".into() } else { l.to_string() }
 }

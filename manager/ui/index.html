@@ -487,8 +487,9 @@ function appIcon(s){return '<svg width="'+s+'" height="'+s+'" viewBox="0 0 1024 
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 /* 왼쪽 메뉴는 6개. 나머지 화면은 PARENT 가 가리키는 화면 안에서 연다 */
+const isMobile=d=>(d.offers||[]).some(o=>o==='phone'||o==='mobile');
 const CATS=[
- ['modes','모드','#D0743C'],['hosts','PC','#4A7BD0'],['link','계정','#2E8B77'],['admin','권한','#B5533C'],['logs','기록','#6B7B92'],['behavior','설정','#8A8D93']
+ ['modes','모드','#D0743C'],['hosts','장치','#4A7BD0'],['link','계정','#2E8B77'],['admin','권한','#B5533C'],['logs','기록','#6B7B92'],['behavior','설정','#8A8D93']
 ];
 const PARENT={share:'modes',claude:'hosts',ssh:'hosts',security:'admin',jobs:'logs',terminal:'behavior',update:'behavior'};
 const TITLES={share:MAC?'이 Mac 화면 내주기':'이 PC 화면 내주기',claude:'Claude Code',ssh:'SSH 키',security:'차단 명령',jobs:'기록',terminal:'터미널',update:'업데이트'};CATS.forEach(c=>{TITLES[c[0]]=c[1]});
@@ -581,8 +582,8 @@ const PAGES={
     const i=S.hosts.indexOf(h),n=label(h),more=sameAs(h).length;
     const t=S.tests[h.name];const c=t&&t.state==='ok'?'ok':t&&t.state==='fail'?'fail':'idle';
     return row(esc(n),esc((n!==h.name&&h.kind!=='local'?h.name+' · ':'')+(h.link?(h.link_via?'온라인 · 다른 PC 를 거쳐 연결':'온라인'):target(h))+(more?' · 다른 연결 '+more+'개':'')),'<i class="dot '+c+'"></i><span class="chev">'+ic('chev',16)+'</span>','click','data-a="host" data-i="'+i+'"');
-  }).join('')+((S.lk||{}).devices||[]).filter(d=>(d.offers||[]).includes('phone')).map(d=>
-    row(esc(d.name),'휴대폰 · '+(!d.trusted?'끊음':d.online?'켜져 있음 · Claude 가 조작할 수 있음':'꺼져 있음'),'<i class="dot '+(d.online&&d.trusted?'ok':'idle')+'"></i><button class="btn sec" data-a="phname" data-k="'+esc(d.public)+'">별명</button>')).join('')+addRow('PC 추가…','addhost','plus');
+  }).join('')+((S.lk||{}).devices||[]).filter(isMobile).map(d=>
+    row(esc(d.name),'휴대폰 · '+(!d.trusted?'끊음':d.online?'켜져 있음'+((d.offers||[]).includes('phone')?' · Claude 가 조작할 수 있음':''):'꺼져 있음'),'<i class="dot '+(d.online&&d.trusted?'ok':'idle')+'"></i><button class="btn sec" data-a="phname" data-k="'+esc(d.public)+'">별명</button>')).join('')+addRow('PC 추가…','addhost','plus');
   return grp('',card(rows))+S.notes.map(n=>'<div class="msg">'+esc(n)+'</div>').join('');
  },
  claude(){
@@ -681,9 +682,9 @@ function linkPage(){
   devs.forEach((d,i)=>{
     const head='<span class="bd"><i class="dot '+(d.online?'ok':'idle')+'"></i>'+(d.online?'접속 중':'꺼짐')+'</span>';
     if(d.trusted){
-      const ph=(d.offers||[]).includes('phone');
+      const ph=isMobile(d);
       const armed=S.confirm&&S.confirm.key==='lkf'+i;
-      rows+=row(esc(d.name),'<span title="지문 '+esc(d.fingerprint)+'">'+(ph?'휴대폰 · Claude 가 조작할 수 있음':d.pc?'암호 없이 연결됨 · PC 목록에 있음':d.ports&&d.ports.ssh?'SSH 포트 '+d.ports.ssh:'연결됨')+((d.offers||[]).includes('desk')&&d.ports&&d.ports.desk?' · GRC 포트 '+d.ports.desk:'')+'</span>',head+' '+((d.offers||[]).includes('rdp')?lkBtn('sec','원격 화면','rdp','data-i="'+i+'"')+' ':'')+lkBtn('sec','끊기','remove','data-i="'+i+'"')+' '+lkBtn('del',armed?'한 번 더 누르면 해제':'등록 해제','forget','data-i="'+i+'"'))+(ph||d.pc?'':
+      rows+=row(esc(d.name),'<span title="지문 '+esc(d.fingerprint)+'">'+(ph?'휴대폰'+((d.offers||[]).includes('phone')?' · Claude 가 조작할 수 있음':''):d.pc?'암호 없이 연결됨 · PC 목록에 있음':d.ports&&d.ports.ssh?'SSH 포트 '+d.ports.ssh:'연결됨')+((d.offers||[]).includes('desk')&&d.ports&&d.ports.desk?' · GRC 포트 '+d.ports.desk:'')+'</span>',head+' '+((d.offers||[]).includes('rdp')?lkBtn('sec','원격 화면','rdp','data-i="'+i+'"')+' ':'')+lkBtn('sec','끊기','remove','data-i="'+i+'"')+' '+lkBtn('del',armed?'한 번 더 누르면 해제':'등록 해제','forget','data-i="'+i+'"'))+(ph||d.pc?'':
         row('PC에 추가',Q('상대 PC의 사용자 이름을 적으면 PC 목록에 올립니다.'),'<input class="in" id="lkuser'+i+'" style="width:120px" placeholder="사용자 이름" spellcheck="false" autocomplete="off"> '+lkBtn('sec','Windows','addhost','data-i="'+i+'" data-w="1"')+' '+lkBtn('sec','Mac·Linux','addhost','data-i="'+i+'"')));
     }else{
       rows+=row(esc(d.name),'<span title="지문 '+esc(d.fingerprint)+'">끊음 · 서로 접속할 수 없음</span>',head+' '+lkBtn('sec','다시 연결','approve','data-i="'+i+'"'));
@@ -759,7 +760,7 @@ function modesPage(){
   return hostPicker(s.list,h.name)+
    grp(esc(label(h)),card(
     m('terminal','터미널',Q(ssh?'이 PC에 SSH로 접속한 명령 창을 엽니다.':here+'의 명령 창을 엽니다.'),btn('sec','열기','mopen','data-c=""'))+
-    m('claude','터미널 Claude',Q('명령 창에서 Claude Code를 바로 엽니다. 지금 작업 폴더는 '+(h.workdir?esc(h.workdir):'홈')+', 권한은 「'+perm+'」이며 「PC」 메뉴에서 바꿉니다.'),btn('sec','열기','mopen','data-c="1"'))+
+    m('claude','터미널 Claude',Q('명령 창에서 Claude Code를 바로 엽니다. 지금 작업 폴더는 '+(h.workdir?esc(h.workdir):'홈')+', 권한은 「'+perm+'」이며 「장치」 메뉴에서 바꿉니다.'),btn('sec','열기','mopen','data-c="1"'))+
     m('screen','원격',Q('PC의 화면을 보고 조작합니다.'),btn('sec',S.mBusy==='r'?'여는 중…':'열기','mremote',ssh&&!S.mBusy?'data-c=""':'disabled'))+
     m('screen','원격 Claude',Q('원격 화면과 그 PC의 Claude Code 명령 창을 함께 엽니다.'),btn('sec',S.mBusy==='c'?'여는 중…':'열기','mremote',ssh&&!S.mBusy?'data-c="1"':'disabled'))+
     m('files','파일전송',Q('PC와 파일과 폴더를 주고받습니다(SFTP).'),btn('sec','열기','mfiles',ssh?'':'disabled'))),
@@ -1226,7 +1227,7 @@ function renderHdr(){
   }
   const sub=S.tab==='hosts'&&S.F;
   $('#hdr').className='hdr'+(sub?' sub':'');
-  $('#hdr').innerHTML=(sub?'<button class="back" data-a="back" aria-label="PC 목록으로">'+ic('left',16,2)+'<span>PC</span></button><h1>'+esc(S.F.f.name||'새 PC')+'</h1>':'<h1>'+TITLES[S.tab]+'</h1>')+
+  $('#hdr').innerHTML=(sub?'<button class="back" data-a="back" aria-label="장치 목록으로">'+ic('left',16,2)+'<span>장치</span></button><h1>'+esc(S.F.f.name||'새 PC')+'</h1>':'<h1>'+TITLES[S.tab]+'</h1>')+
    '<span class="saved" id="saved">'+ic('check',12,2)+'변경 사항이 저장되었습니다</span>';
 }
 function render(keepScroll){
