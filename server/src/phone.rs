@@ -159,6 +159,8 @@ impl Phone {
                     Ok((v, _)) => break v,
                     // 이동 중에는 통신이 자주 끊긴다. 같은 조각부터 잇는다. 마지막 조각은 이미 처리됐을 수 있어 되풀이하지 않는다
                     Err(e) if self.lost && at > 0 && !last => self.reopen(since, e).await?,
+                    // 설치가 되면 휴대폰의 Claudy 가 꺼졌다 켜지므로 답 없이 끊긴다
+                    Err(_) if self.lost && update && last => return Ok(json!({ "ok": true, "note": "파일을 모두 보냈고 휴대폰의 Claudy 가 다시 켜지는 중입니다. 잠시 뒤 phone_read 의 info 로 확인하세요" })),
                     Err(e) => return Err(e),
                 }
             };

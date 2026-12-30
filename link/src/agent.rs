@@ -434,7 +434,8 @@ struct Session {
     ctx: Arc<Ctx>,
     email: String,
     devices: Vec<DeviceInfo>,
-    listeners: HashMap<(String, String), JoinHandle<()>>,
+    /// 기기, 서비스, 포트마다 하나. 포트를 바꾸면 이전 포트는 닫고 새로 연다
+    listeners: HashMap<(String, String, u16), JoinHandle<()>>,
 }
 
 impl Session {
@@ -454,24 +455,24 @@ impl Session {
     /// 승인 목록에 맞춰 나가는 통로의 포트를 연다. 목록에서 빠진 기기의 포트는 닫는다
     fn reconcile(&mut self) {
         let peers = self.ctx.store.peers();
-        let mut want: HashMap<(String, String), u16> = HashMap::new();
+        let mut want = std::collections::HashSet::new();
         for p in &peers.peers {
             for (svc, port) in &p.ports {
                 if REACH.contains(&svc.as_str()) {
-                    want.insert((p.public.clone(), svc.clone()), *port);
+                    want.insert((p.public.clone(), svc.clone(), *port));
                 }
             }
         }
         self.listeners.retain(|k, h| {
-            let keep = want.contains_key(k) && !h.is_finished();
+            let keep = want.contains(k) && !h.is_finished();
             if !keep {
                 h.abort();
             }
             keep
         });
-        for (k, port) in want {
+        for k in want {
             if !self.listeners.contains_key(&k) {
-                let h = tokio::spawn(listen(self.ctx.clone(), k.0.clone(), k.1.clone(), port));
+                let h = tokio::spawn(listen(self.ctx.clone(), k.0.clone(), k.1.clone(), k.2));
                 self.listeners.insert(k, h);
             }
         }

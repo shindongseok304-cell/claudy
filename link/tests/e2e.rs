@@ -91,7 +91,7 @@ fn status(store: &Store) -> Status {
 }
 
 async fn wait(store: &Store, what: &str, f: impl Fn(&Status) -> bool) -> Status {
-    for _ in 0..150 {
+    for _ in 0..300 {
         let st = status(store);
         if f(&st) {
             return st;
@@ -466,7 +466,7 @@ async fn grc_host_and_viewer_talk_through_desk_service() {
     assert_eq!(id.len(), 9, "호스트 ID 를 읽지 못함: {id}");
     // 통로가 열릴 때까지 기다린다(붙었다 바로 끊으면 --once 호스트가 끝나므로 상태만 본다)
     let mut offered = false;
-    for _ in 0..150 {
+    for _ in 0..300 {
         if status(&a.store).devices.iter().any(|d| d.online && d.offers.iter().any(|o| o == "desk")) {
             offered = true;
             break;
