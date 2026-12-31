@@ -45,7 +45,7 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod version_tests {
-    /// 메뉴와 모드의 이름, 아이콘, 색, 공통 낱말은 shared/ui.json 하나로 정한다. PC 판과 Android 판은 그 파일을 읽는다
+    /// 메뉴와 모드의 이름, 아이콘, 색, 공통 낱말은 shared/ui.json 하나로 정한다. PC 판과 휴대기기판이 모두 그 파일을 읽는다
     #[test]
     fn every_edition_reads_the_same_ui() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -71,11 +71,10 @@ mod version_tests {
                 assert!(w["text"][&k].is_string(), "{:?}: {k}", f.path());
             }
         }
-        // iOS 판은 SF 기호를 쓰므로 이름과 차례만 대조한다
-        if let Some(t) = read("mobile/ios/Claudy/App.swift") {
-            let part = &t[t.find("enum Tab").unwrap()..];
-            let at: Vec<_> = all("menu", "name").iter().map(|m| part.find(&format!("\"{m}\"")).unwrap_or_else(|| panic!("iOS 메뉴 {m}"))).collect();
-            assert!(at.is_sorted(), "iOS 메뉴 차례");
+        for f in std::fs::read_dir(root.join("mobile/ios/Claudy")).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "swift")) {
+            for k in words(&std::fs::read_to_string(f.path()).unwrap(), "Ui.t(\"", '"') {
+                assert!(w["text"][&k].is_string(), "{:?}: {k}", f.path());
+            }
         }
         if let (Some(k), Some(x)) = (read("mobile/android/app/build.gradle.kts"), read("mobile/ios/Claudy.xcodeproj/project.pbxproj")) {
             assert!(k.lines().any(|l| l.trim().starts_with("versionName = ") && l.contains(&format!("\"{}\"", super::VERSION))));
