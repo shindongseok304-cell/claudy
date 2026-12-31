@@ -24,6 +24,8 @@ pub const SERVICE: &str = "direct";
 /// 자기의 바깥 주소를 알려 주는 공개 STUN 서버. 주소를 묻는 것 말고는 아무것도 보내지 않는다
 const STUN: [(&str, u16); 2] = [("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478)];
 const PUNCH: &[u8] = b"claudy";
+/// 내 공유기는 지나고 상대에게는 닿지 않을 만큼의 거리
+const NEAR: u32 = 5;
 pub use quinn::Connection as Link;
 
 const WAIT: Duration = Duration::from_secs(8);
@@ -136,13 +138,18 @@ impl Direct {
     /// 상대의 말을 받아 그 주소들에 한꺼번에 건다. 먼저 붙은 길을 쓴다
     pub async fn join(&self, sock: UdpSocket, reply: &Value) -> Result<Connection, String> {
         let (addrs, pin) = read(reply)?;
-        let _punch = punch(&sock, &addrs)?;
+        let _punch = punch(&sock, &addrs, Duration::ZERO)?;
         let mut ep = Endpoint::new(EndpointConfig::default(), None, sock, Arc::new(quinn::TokioRuntime)).map_err(|e| e.to_string())?;
         ep.set_default_client_config(self.client(pin)?);
         let mut tries = tokio::task::JoinSet::new();
-        for to in addrs {
-            if let Ok(c) = ep.connect(to, "claudy") {
-                tries.spawn(async move { c.await.ok() });
+        // 첫 묶음이 길이 열리기 전에 사라질 수 있어 조금 뒤 다시 건다. 먼저 붙은 것만 쓴다
+        for after in [0, 1500, 3500] {
+            for to in addrs.clone() {
+                let ep = ep.clone();
+                tries.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(after)).await;
+                    ep.connect(to, "claudy").ok()?.await.ok()
+                });
             }
         }
         let first = async {
@@ -206,7 +213,16 @@ impl Direct {
     /// 상대가 걸어올 문. 상대에게 먼저 보내 길을 만들어 둔다
     pub fn listen(&self, sock: UdpSocket, req: &Value) -> Result<(Endpoint, Punch), String> {
         let (addrs, pin) = read(req)?;
-        let p = punch(&sock, &addrs)?;
+        // 상대의 공유기는 아직 보낸 적 없는 곳에서 먼저 온 것을 받으면 그 주소로 나가는 문의 번호를 바꾸기도 한다.
+        // 그래서 처음에는 내 공유기만 지나고 사라지게 보내고, 상대가 걸기 시작한 뒤에 멀리 보낸다
+        let ttl = sock.ttl().map_err(|e| e.to_string())?;
+        if sock.set_ttl(NEAR).is_ok() {
+            for a in addrs.iter().chain(&addrs) {
+                let _ = sock.send_to(PUNCH, a);
+            }
+            sock.set_ttl(ttl).map_err(|e| e.to_string())?;
+        }
+        let p = punch(&sock, &addrs, Duration::from_millis(2000))?;
         let ep = Endpoint::new(EndpointConfig::default(), Some(self.server(pin)?), sock, Arc::new(quinn::TokioRuntime)).map_err(|e| e.to_string())?;
         Ok((ep, p))
     }
@@ -309,9 +325,10 @@ impl Drop for Punch {
 }
 
 /// 상대에게 짧은 UDP 를 되풀이해 보내 답이 들어올 길을 만든다
-fn punch(s: &UdpSocket, to: &[SocketAddr]) -> Result<Punch, String> {
+fn punch(s: &UdpSocket, to: &[SocketAddr], after: Duration) -> Result<Punch, String> {
     let (s, to) = (s.try_clone().map_err(|e| e.to_string())?, to.to_vec());
     Ok(Punch(tokio::spawn(async move {
+        tokio::time::sleep(after).await;
         loop {
             for a in &to {
                 let _ = s.send_to(PUNCH, a);
