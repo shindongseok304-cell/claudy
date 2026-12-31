@@ -334,6 +334,7 @@ aside{background:var(--win);padding:12px}
 .tpv .tprev{border-radius:0;box-shadow:none;margin:-4px 0 0}
 .hdr h1 + .hq{margin-left:auto}.thead span{white-space:nowrap}
 @media (max-width:760px){.thead,.trow{grid-template-columns:44px 84px minmax(0,1fr) 44px}.thead .dur,.trow .dur{display:none}}
+.ln small .dot{margin-right:6px;vertical-align:1px}.ln[tabindex]{cursor:default}.ln .btn{flex:none}
 #askn{background:var(--search);border-radius:8px;padding:0 12px;height:38px}
 </style>
 <script src="ui.js"></script>
@@ -476,6 +477,7 @@ window.__demo=(function(){
     'files.status':()=>{const J=D.fj;if(!J)return {running:false,items:[]};J.n++;const run=J.n<5;return {running:run,up:J.up,host:J.host,items:J.items.map(i=>({name:i.name,dir:i.dir,size:i.size,state:run?'run':'ok',detail:'',done:J.up?undefined:i.size*J.n/5}))}},
     'files.cancel':()=>{if(D.fj)D.fj.n=9;return cmds['files.status']()},
     'machines.get':()=>clone(D.mach||(D.mach={})),
+    'hosts.probe':a=>{const on={};a.names.forEach(n=>{on[n]=n!=='relay'});return {on:on,machines:clone(D.mach||(D.mach={}))}},
     'machines.meet':a=>{const m=D.mach||(D.mach={});m[a.name]=Object.assign({},m[a.name],{machine:/^(rocky|pi)$/.test(a.name)?'HOME-SERVER':a.name.toUpperCase(),used:Date.now()/1000});return clone(m)},
     'machines.named':a=>{const m=D.mach||(D.mach={});a.names.forEach(n=>{m[n]=Object.assign({},m[n],{named:true})});return clone(m)},
     'link.admit':a=>{D.ref=(D.ref||[]).filter(k=>k!==a.key);if(!a.on)D.ref.push(a.key);return cmds['link.status']()},
@@ -582,6 +584,8 @@ function btn(cls,label,a,x){return '<button class="btn '+cls+'" data-a="'+a+'" '
 function errRow(k){return '<div class="rowerr" data-e="'+k+'"></div>'}
 function addRow(label,a,icon,plain){return '<div class="row click add'+(plain?' plain':'')+'" data-a="'+a+'"><span class="ico">'+ic(icon,16)+'</span><div class="lbl"><div class="t">'+label+'</div></div></div>'}
 function line(icon,title,desc,right,attr){return '<button class="ln" '+(attr||'')+'>'+(icon?'<span class="li">'+mi(icon)+'</span>':'')+'<span class="lt"><b>'+title+'</b>'+(desc?'<small>'+desc+'</small>':'')+'</span>'+(right||'<span class="chev" style="display:flex">'+mi('go')+'</span>')+'</button>'}
+/* 장치 한 줄. 점은 지금 켜져 있는지를 나타낸다. on 이 없으면 아직 모른다 */
+function devLine(icon,name,desc,on,attr,ren){return '<div class="ln" role="button" tabindex="0" '+attr+'><span class="li">'+mi(icon)+'</span><span class="lt"><b title="'+esc(name)+'">'+esc(name)+'</b><small><i class="dot '+(on?'ok':'idle')+'"></i>'+desc+'</small></span>'+(ren?'<button class="btn sec" data-a="rename" '+ren+'>'+T_('alias')+'</button>':'')+'<span class="chev" style="display:flex">'+mi('go')+'</span></div>'}
 function tx(label,a,x,red){return '<button class="tx'+(red?' red':'')+'" data-a="'+a+'" '+(x||'')+'>'+label+'</button>'}
 function kv(t,v){return row(t,'','<span class="val" title="'+esc(v)+'">'+esc(v)+'</span>')}
 /* 값과 화살표. 누르면 다음 화면이 열린다 */
@@ -599,9 +603,12 @@ function target(h){return h.kind==='local'?'이 PC · '+(SHELLS[shellOf(h)]||h.s
 /* ── 별명과 같은 PC ── 접속해 알아낸 컴퓨터 이름이 같으면 같은 PC 다. 목록에는 마지막에 쓴 길 하나만 보인다 */
 const lkDev=p=>((S.lk||{}).devices||[]).find(d=>d.public===p);
 function machineOf(h){const m=(S.mach||{})[h.name];if(m&&m.machine)return m.machine.toLowerCase();
+  if(h.link_via){const v=(((lkDev(h.link)||{}).pc||{}).pcs||[]).find(p=>p.name===h.link_via);return v&&v.machine?v.machine.toLowerCase():''}
   const d=h.link&&!h.link_via&&lkDev(h.link);return d?(d.own||d.name).trim().toLowerCase():''}
 function sameAs(h){const m=machineOf(h);return m?S.hosts.filter(x=>x!==h&&machineOf(x)===m):[]}
-function aliasKeys(h){const k=[];[h].concat(sameAs(h)).forEach(x=>{if(x.link&&!x.link_via)k.push(x.link);if(x.kind==='local'&&(S.lk||{}).public)k.push(S.lk.public)});const m=machineOf(h);if(m)k.push('pc:'+m);return [...new Set(k)]}
+function aliasKeys(h){const k=[];[h].concat(sameAs(h)).forEach(x=>{if(x.link&&!x.link_via)k.push(x.link);if(x.kind==='local'&&(S.lk||{}).public)k.push(S.lk.public);
+  /* 로그인하지 않는 서버는 등록한 이름을 열쇠로 쓴다. 다른 기기에서 거쳐 갈 때도 같은 이름이다 */
+  if(x.kind==='ssh'&&(!x.link||x.link_via))k.push('pc:'+(x.link_via||x.name).trim().toLowerCase())});const m=machineOf(h);if(m)k.push('pc:'+m);return [...new Set(k)]}
 function aliasOf(h){const A=(S.lk||{}).aliases||{};for(const k of aliasKeys(h))if(A[k])return A[k];return ''}
 function label(h){return aliasOf(h)||(h.kind==='local'&&h.name==='this-pc'&&(S.lk||{}).name)||h.name}
 function hostRows(){const used=h=>((S.mach||{})[h.name]||{}).used||0;
@@ -639,12 +646,12 @@ const PAGES={
   if(S.error)return grp('등록된 PC',card(emptyBox('hosts.toml 을 읽지 못했습니다')+'<div class="rowerr show" style="padding-bottom:16px;text-align:center">'+esc(S.error)+'</div>'));
   const L=S.lk||{},pc=[],mo=[],sv=[],used=new Set();
   hostRows().forEach(h=>{
-    const d=devOf(h),at='data-a="host" data-i="'+S.hosts.indexOf(h)+'"';if(d)used.add(d.public);
-    if(h.kind==='local')pc.unshift(line('pc',esc(label(h)),T_('on')+' · '+T_('me'),'',at));
-    else if(d)pc.push(line('pc',esc(label(h)),devState(d),'',at));
-    else sv.push(line('server',esc(label(h)),h.link_via?'온라인 · '+T_('via'):'SSH','',at));
+    const d=devOf(h),i='data-i="'+S.hosts.indexOf(h)+'"',at='data-a="host" '+i,rn=aliasKeys(h).length?i:'';if(d)used.add(d.public);
+    if(h.kind==='local')pc.unshift(devLine('pc',label(h),T_('on')+' · '+T_('me'),true,at,rn));
+    else if(d)pc.push(devLine('pc',label(h),devState(d),d.online&&d.trusted,at,rn));
+    else sv.push(devLine('server',label(h),srvState(h),srvOn(h),at,rn));
   });
-  (L.devices||[]).filter(d=>!used.has(d.public)).forEach(d=>(isMobile(d)?mo:pc).push(line(isMobile(d)?'phone':'pc',esc(d.name),devState(d),'','data-a="dev" data-k="'+esc(d.public)+'"')));
+  (L.devices||[]).filter(d=>!used.has(d.public)).forEach(d=>(isMobile(d)?mo:pc).push(devLine(isMobile(d)?'phone':'pc',d.name,devState(d),d.online&&d.trusted,'data-a="dev" data-k="'+esc(d.public)+'"','data-k="'+esc(d.public)+'"')));
   const g=(t,l)=>l.length?'<div class="h4">'+t+' '+l.length+'</div><div class="cols">'+l.join('')+'</div>':'';
   HELP.push(['장치','Claudy를 설치하고 같은 계정으로 로그인한 PC와 휴대폰은 승인 없이 저절로 올라옵니다. 구글과 네이버는 서로 다른 계정으로 봅니다.'],['직접 추가한 서버','Claudy가 없는 서버를 SSH 주소로 등록한 것입니다.']);
   return g(T_('pc'),pc)+g(T_('mobile'),mo)+g('직접 추가한 서버',sv)+tx('서버 직접 추가…','addhost')+(S.lk&&!L.enabled?tx('로그인하고 내 장치 보기','tab','data-t="link"'):'')+S.notes.map(n=>'<div class="msg">'+esc(n)+'</div>').join('');
@@ -750,6 +757,17 @@ function linkPage(){
 }
 /* 같은 계정의 장치. PC 목록에 올라와 있으면 그 PC 의 화면에, 아니면 이것만으로 보인다 */
 function devOf(h){return [h].concat(sameAs(h)).filter(x=>x.link&&!x.link_via).map(x=>lkDev(x.link)).find(Boolean)}
+/* 로그인하지 않는 서버는 접속해 보아야 켜져 있는지 안다. 장치 화면을 볼 때만, 5분에 한 번 확인한다 */
+let probing=false;
+function srvOn(h){const d=h.link_via&&lkDev(h.link);if(d&&!(d.online&&d.trusted))return false;return (S.on||{})[h.name]}
+function srvState(h){const d=h.link_via&&lkDev(h.link),on=srvOn(h),hub=d&&d.name;
+  return (d&&!(d.online&&d.trusted)?'거쳐 가는 '+esc(hub)+'에 연결되지 않음':on==null?'확인 중…':on?T_('on'):'응답 없음')+(hub&&on!==false?' · '+esc(hub)+' '+T_('via'):'')}
+async function probe(){
+  if(probing||!S.lk||Date.now()-(S.onAt||0)<300000)return;
+  const l=hostRows().filter(h=>h.kind==='ssh'&&!devOf(h)&&!(h.link_via&&!((lkDev(h.link)||{}).online))).map(h=>h.name);if(!l.length)return;
+  probing=true;try{const r=await call('hosts.probe',{names:l});S.on=Object.assign({},S.on,r.on);S.mach=r.machines;S.onAt=Date.now();if(S.tab==='hosts'&&!typing())render(true)}catch(e){S.onAt=Date.now()}
+  probing=false;
+}
 function devState(d){return !d.trusted?T_('cut'):d.online?T_('on'):T_('off')}
 function devFacts(d,h){const m=(h&&(S.mach||{})[h.name]||{}).machine,L=S.lk||{};
   return grp(T_('device'),card(kv(T_('kind'),d&&isMobile(d)?T_('mobile'):T_('pc'))+kv(T_('state'),d?devState(d):T_('on'))+kv(T_('ownName'),d?d.own||d.name:m||L.name||'이 PC')+(d&&d.code?kv(T_('code'),d.code):'')))}
@@ -1348,7 +1366,7 @@ function renderSide(){
 function statText(){
   const r=S.status.running;
   const u=S.upd&&S.upd.newer?'<span style="color:var(--acc)">새 버전 '+esc(S.upd.latest)+'</span>':'';
-  return '<i class="dot '+(r?'ok':'idle')+'"></i><span>'+(u||(r?'실행 중':'꺼짐')+'')+'</span>';
+  return '<i class="dot '+(r?'ok':'idle')+'"></i><span>'+(u||(r?'Claude 연결됨':'Claude 연결 안 됨'))+'</span>';
 }
 function renderHdr(){
   if(S.tab==='terminal'&&S.tv&&S.tv!=='main'){
@@ -1526,7 +1544,7 @@ async function enter(tab){
     else if(tab==='update'){await updCheck(false);if(S.upd&&S.upd.updated)call('app.update_seen').catch(()=>{})}
     else if(tab==='link'||tab==='net'){loadLink();S.lkp=await call('link.prepare');if(S.tab===tab)render(true)}
     else if(tab==='tunnel'||tab==='auto')await loadTunnel();
-    else if(tab==='hosts')loadLink();
+    else if(tab==='hosts'){loadLink().then(probe,probe)}
     else if(tab==='behavior'){if(!S.term)S.term=await call('terminal.get');S.beh=await call('behavior.get');await loadTunnel();if(S.tab==='behavior')render(true)}
   }catch(e){}
 }
@@ -1553,7 +1571,7 @@ document.addEventListener('click',async e=>{
    case 'dev':S.D=el.dataset.k;S.lkErr='';S.lkMsg='';render();break;
    case 'fsub':S.F.sub=el.dataset.t;render();break;
    case 'orb':S.orb=el.dataset.k;S.lkErr='';render(true);break;
-   case 'rename':{const h=S.F&&hostByName(S.F.orig),d=el.dataset.k?lkDev(el.dataset.k):null,now=h?label(h):d.name;
+   case 'rename':{const h=el.dataset.i?S.hosts[i]:!el.dataset.k&&S.F&&hostByName(S.F.orig),d=el.dataset.k?lkDev(el.dataset.k):null,now=h?label(h):d.name;
      const v=await askName('같은 계정의 모든 기기에 이 이름으로 보입니다.',now,'저장');if(!v||v===now)break;
      try{if(h){await saveAlias(aliasKeys(h),v===h.name?'':v);S.mach=await call('machines.named',{names:[h.name]})}else{await saveAlias([d.public].concat(!isMobile(d)&&d.own?['pc:'+d.own.trim().toLowerCase()]:[]),v);d.name=v}flash()}catch(err){S.lkErr=String(err.message||err)}render(true);break}
    case 'span':S.logs.span=el.dataset.k;S.logs.peek=null;S.logs.sel=-1;try{localStorage.setItem('logs.span',S.logs.span)}catch(err){}render();await loadLogs();break;
@@ -1750,6 +1768,7 @@ document.addEventListener('focusout',e=>{
 });
 document.addEventListener('keydown',async e=>{
   if(e.key==='Escape'&&S.logs.peek&&!$('#ask')){S.logs.peek=null;render(true);return}
+  if(e.key==='Enter'&&e.target.classList.contains('ln')&&e.target.getAttribute('role')==='button'){e.target.click();return}
   if($('#ask')){if(e.key==='Escape')askClose();else if(e.key==='Tab'){const b=[...document.querySelectorAll('#ask button')],i=b.indexOf(document.activeElement);e.preventDefault();b[(i+(e.shiftKey?b.length-1:1))%b.length].focus()}return}
   if(e.target.dataset&&e.target.dataset.fp&&e.key==='Enter'){fsLoad(e.target.dataset.fp,e.target.value.trim());return}
   if(e.target.id==='fnewname'){
@@ -1791,7 +1810,7 @@ $('#view').addEventListener('scroll',e=>$('.main').classList.toggle('scrolled',e
   setTimeout(async()=>{await updCheck(true);const U=S.upd;if(U&&U.newer&&!U.auto&&!U.skip)updAsk()},1500);
   let tk=0;const touch=()=>{const n=Date.now();if(n-tk>10000){tk=n;call('app.touch').catch(()=>{})}};
   document.addEventListener('pointerdown',touch,true);document.addEventListener('keydown',touch,true);
-  setInterval(()=>{status();if(S.tab==='update'&&!document.hidden)updCheck(false);if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='hosts'&&!S.F&&!S.D&&!document.hidden&&!$('#ask'))call('link.status').then(v=>{const a=x=>JSON.stringify([x&&x.devices,x&&x.aliases]);if(a(v)!==a(S.lk)){S.lk=v;if(S.tab==='hosts'&&!S.F&&!S.D)render(true)}else S.lk=v}).catch(()=>{});if((S.tab==='link'||S.tab==='net')&&!S.lkBusy&&!typing())loadLink()},4000);
+  setInterval(()=>{status();if(S.tab==='hosts'&&!document.hidden)probe();if(S.tab==='update'&&!document.hidden)updCheck(false);if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='hosts'&&!S.F&&!S.D&&!document.hidden&&!$('#ask'))call('link.status').then(v=>{const a=x=>JSON.stringify([x&&x.devices,x&&x.aliases]);if(a(v)!==a(S.lk)){S.lk=v;if(S.tab==='hosts'&&!S.F&&!S.D)render(true)}else S.lk=v}).catch(()=>{});if((S.tab==='link'||S.tab==='net')&&!S.lkBusy&&!typing())loadLink()},4000);
 })();
 window.__claudy={S:S,render:render,go:t=>enter(t),found:()=>updCheck(false),ask:async()=>{await updCheck(false);updAsk()}};
 })();

@@ -360,7 +360,7 @@ mod tests {
         assert!(hosts[3].remote_windows() && hosts[3].field_errors().is_empty());
         let o = crate::proc::route_opts(&hosts[4]);
         assert!(o.last().unwrap().ends_with(" dial AAA \"서버\""), "{o:?}");
-        assert_eq!(crate::routes::value(&hosts, &json!({})).as_array().unwrap().iter().filter(|r| r["name"] == "서버").count(), 0, "거쳐 온 PC 를 다시 나눠 주지 않는다");
+        assert_eq!(crate::routes::value(&hosts, &json!({}), &json!({})).as_array().unwrap().iter().filter(|r| r["name"] == "서버").count(), 0, "거쳐 온 PC 를 다시 나눠 주지 않는다");
         // 지운 뒤에는 다시 올리지 않는다
         hosts.truncate(1);
         assert!(!add_hosts(&dev, &mut hosts, &mut seen));

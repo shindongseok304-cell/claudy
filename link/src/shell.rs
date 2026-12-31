@@ -59,6 +59,8 @@ pub struct Route {
     pub name: String,
     /// 이 PC 자신
     pub local: bool,
+    /// 컴퓨터 이름. 접속 길이 달라도 같은 PC 인지 알아본다
+    pub machine: String,
     pub windows: bool,
     /// ssh 의 옵션과 접속 대상(마지막)
     pub args: Vec<String>,

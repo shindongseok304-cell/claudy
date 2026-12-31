@@ -801,14 +801,52 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             };
             let r = proc::can_connect(&h).map(|_| proc::run(&proc::name_cmd(&h)));
             let name = r.ok().filter(|r| r.code == Some(0)).map(|r| computer(&r.out)).unwrap_or_default();
-            let _g = lock(st);
+            let g = lock(st);
             let mut m = machines(&dir);
             if !name.is_empty() {
                 m[&h.name]["machine"] = json!(name);
             }
             m[&h.name]["used"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
             save_machines(&dir, &m)?;
+            if let Some(x) = &g.model {
+                crate::routes::write(&dir, &x.hosts);
+            }
             Ok(m)
+        }
+        // 등록한 서버가 지금 켜져 있는지 본다. 로그인한 장치는 중개 서버가 알려 주므로 묻지 않는다
+        "hosts.probe" => {
+            let (hosts, dir) = {
+                let s = lock(st);
+                (args["names"].as_array().into_iter().flatten().filter_map(|n| pick_host(&s, &json!({"name": n})).ok()).collect::<Vec<_>>(), s.dd.dir.clone())
+            };
+            let jobs: Vec<_> = hosts
+                .into_iter()
+                .filter(|h| proc::can_connect(h).is_ok())
+                .map(|h| {
+                    std::thread::spawn(move || {
+                        let r = proc::run(&proc::name_cmd(&h));
+                        let name = if r.code == Some(0) { computer(&r.out) } else { String::new() };
+                        (h.name.clone(), proc::reached(&r), name)
+                    })
+                })
+                .collect();
+            let done: Vec<_> = jobs.into_iter().filter_map(|j| j.join().ok()).collect();
+            let s = lock(st);
+            let (old, mut on) = (machines(&dir), json!({}));
+            let mut m = old.clone();
+            for (host, up, name) in done {
+                if !name.is_empty() {
+                    m[&host]["machine"] = json!(name);
+                }
+                on[host] = json!(up);
+            }
+            if m != old {
+                save_machines(&dir, &m)?;
+                if let Some(x) = &s.model {
+                    crate::routes::write(&dir, &x.hosts);
+                }
+            }
+            Ok(json!({"on": on, "machines": m}))
         }
         "machines.named" => {
             let s = lock(st);
@@ -878,7 +916,7 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-fn machines(dir: &std::path::Path) -> Value {
+pub fn machines(dir: &std::path::Path) -> Value {
     fs::read_to_string(dir.join("machines.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 

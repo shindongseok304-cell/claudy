@@ -13,7 +13,7 @@ fn only_passes(h: &Host, hosts: &[Host]) -> bool {
     matches!(h.user.trim(), "claudy-jump" | "claudy-tunnel") && (h.user.trim() == "claudy-tunnel" || hosts.iter().any(|x| x.jump.trim() == h.name.trim()))
 }
 
-pub fn value(hosts: &[Host], cfg: &Value) -> Value {
+pub fn value(hosts: &[Host], cfg: &Value, machines: &Value) -> Value {
     let mut l = Vec::new();
     for h in hosts.iter().filter(|h| !only_passes(h, hosts) && h.link().is_none()) {
         let h = h.clone().with_jump(hosts);
@@ -25,6 +25,7 @@ pub fn value(hosts: &[Host], cfg: &Value) -> Value {
         l.push(json!({
             "name": h.name.trim(),
             "local": !ssh,
+            "machine": machines[h.name.trim()]["machine"].as_str().unwrap_or(""),
             "windows": if ssh { h.remote_windows() } else { cfg!(windows) },
             "args": if ssh { crate::files::conn_args(&h, &terminal::opts_for(cfg, &h.name), "-p") } else { Vec::new() },
             "shell": if ssh { terminal::startup_command(&h) } else { String::new() },
@@ -38,7 +39,7 @@ pub fn value(hosts: &[Host], cfg: &Value) -> Value {
 
 pub fn write(dir: &Path, hosts: &[Host]) {
     let p = crate::link::dir(dir).join("routes.json");
-    let text = value(hosts, &terminal::load(dir)).to_string();
+    let text = value(hosts, &terminal::load(dir), &crate::api::machines(dir)).to_string();
     if std::fs::read_to_string(&p).is_ok_and(|t| t == text) {
         return;
     }
@@ -59,10 +60,11 @@ mod tests {
         let mut far = h("far", "me");
         far.jump = "door".into();
         far.startup = "cd ~/site\n# 주석\nsource env".into();
-        let v = value(&[Host::this_pc(), h("door", "claudy-jump"), far, h("", "x")], &json!({}));
+        let v = value(&[Host::this_pc(), h("door", "claudy-jump"), far, h("", "x")], &json!({}), &json!({"far": {"machine": "FAR-1"}}));
         let l = v.as_array().unwrap();
         assert_eq!(l.iter().map(|x| x["name"].as_str().unwrap()).collect::<Vec<_>>(), ["this-pc", "far"]);
         assert!(l[0]["local"] == true && l[0]["claude"].as_str().unwrap().len() > 10);
+        assert!(l[0]["machine"] == "" && l[1]["machine"] == "FAR-1");
         let a: Vec<_> = l[1]["args"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         assert_eq!(*a.last().unwrap(), "me@192.0.2.1");
         assert!(a.contains(&"2222") && a.iter().any(|x| x.starts_with("ProxyCommand=")));

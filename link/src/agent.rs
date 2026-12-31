@@ -60,6 +60,8 @@ pub struct Pc {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PcVia {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
     pub name: String,
     pub windows: bool,
     pub claude: String,
@@ -879,7 +881,7 @@ async fn incoming(ctx: Arc<Ctx>, ch: ChanInfo, claimed: String) {
                 let pc = Pc {
                     windows: cfg!(windows),
                     claude: routes.iter().find(|r| r.local).map(|r| r.bin.clone()).unwrap_or_default(),
-                    pcs: routes.iter().filter(|r| !r.local).map(|r| PcVia { name: r.name.clone(), windows: r.windows, claude: r.bin.clone() }).collect(),
+                    pcs: routes.iter().filter(|r| !r.local).map(|r| PcVia { name: r.name.clone(), machine: r.machine.clone(), windows: r.windows, claude: r.bin.clone() }).collect(),
                 };
                 chan.send_ctrl(&serde_json::json!({ "ok": true, "pcs": l, "pc": pc })).await?;
                 chan.close().await;

@@ -108,6 +108,14 @@ pub fn name_cmd(h: &Host) -> Cmd {
     Cmd { program: "ssh".into(), args }
 }
 
+/// ssh 가 그 PC 까지 갔는지. 접속을 거절당한 것도 켜져 있는 것이다. 255 는 ssh 자신의 실패다
+pub fn reached(r: &RunResult) -> bool {
+    match r.code {
+        Some(255) => ["Permission denied", "Host key verification failed", "Too many authentication failures"].iter().any(|w| r.err.contains(w)),
+        c => c.is_some(),
+    }
+}
+
 pub fn test_cmd(h: &Host) -> Cmd {
     let claude = if h.claude.trim().is_empty() { "claude" } else { h.claude.trim() };
     if h.kind.trim() == "ssh" {
@@ -312,6 +320,13 @@ mod tests {
         assert!(can_connect(&h).is_ok());
         h.user.clear();
         assert!(can_connect(&h).is_err());
+    }
+
+    #[test]
+    fn refused_logins_still_count_as_on() {
+        let r = |code, err: &str| reached(&RunResult { code, out: String::new(), err: err.into(), spawn_error: None });
+        assert!(r(Some(0), "") && r(Some(1), "") && r(Some(255), "me@h: Permission denied (publickey)."));
+        assert!(!r(Some(255), "ssh: connect to host h port 22: Connection timed out") && !r(None, ""));
     }
 
     #[test]
