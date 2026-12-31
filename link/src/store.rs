@@ -54,6 +54,36 @@ fn default_services() -> BTreeMap<String, u16> {
     BTreeMap::from([("ssh".to_string(), 22u16)])
 }
 
+/// 파일전송으로 열어 둔 폴더. 상대에게는 / 아래의 이름으로만 보인다
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    pub name: String,
+    pub path: String,
+    /// 받기도 한다. 거짓이면 읽기만 내준다
+    #[serde(default)]
+    pub write: bool,
+}
+
+impl Settings {
+    /// 폴더를 연다. 이미 연 폴더면 받기 여부만 바꾼다. 이름이 겹치면 번호를 붙인다
+    pub fn share(&mut self, path: &str, write: bool) -> Result<(), String> {
+        let p = std::fs::canonicalize(path).map_err(|e| format!("폴더를 열지 못했습니다: {e}"))?;
+        if !p.is_dir() {
+            return Err("폴더를 고르세요".into());
+        }
+        let path = p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        if let Some(s) = self.shares.iter_mut().find(|s| s.path == path) {
+            s.write = write;
+            return Ok(());
+        }
+        let base = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.chars().filter(|c| c.is_alphanumeric()).collect());
+        let base = if base.is_empty() { "폴더".to_string() } else { base };
+        let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| self.shares.iter().all(|s| s.name != *n)).unwrap_or(base.clone());
+        self.shares.push(Share { name, path, write });
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     /// 중개 서버 주소(wss://…/ 또는 시험용 ws://127.0.0.1:포트)
@@ -89,6 +119,15 @@ pub struct Settings {
     /// 받을 때 허용할 서비스와 이 PC 의 포트(127.0.0.1 만)
     #[serde(default = "default_services")]
     pub services: BTreeMap<String, u16>,
+    /// 직접 연결이 안 될 때 파일을 중개 서버로 보내는 것을 허용한다. 기본 꺼짐
+    #[serde(default)]
+    pub relay_files: bool,
+    /// 파일전송으로 열어 둘 폴더. 비면 이 PC 의 모든 폴더를 연다
+    #[serde(default)]
+    pub shares: Vec<Share>,
+    /// 파일만 주고받게 한 기기. 명령 창, 원격 화면, 다른 PC 로 가는 길은 열지 않는다
+    #[serde(default)]
+    pub files_only: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub device_name: String,
     /// 시험용. 로그인할 계정 힌트(모의 로그인 서버에서 계정을 가른다)
@@ -111,6 +150,9 @@ impl Default for Settings {
             refused: Default::default(),
             accept_chosen: false,
             services: default_services(),
+            relay_files: false,
+            shares: Vec::new(),
+            files_only: Default::default(),
             device_name: String::new(),
             login_hint: String::new(),
         }

@@ -233,6 +233,11 @@ pub fn status(data: &Path) -> Value {
     // 별명은 로그인하지 않아도 이 PC 에서 쓴다
     v["aliases"] = std::fs::read_to_string(dir(data).join("aliases.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|a| a["names"].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     v["refused"] = std::fs::read_to_string(dir(data).join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|s| s["refused"].clone()).filter(Value::is_array).unwrap_or_else(|| json!([]));
+    let s: Value = std::fs::read_to_string(dir(data).join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    for k in ["shares", "files_only"] {
+        v[k] = if s[k].is_array() { s[k].clone() } else { json!([]) };
+    }
+    v["relay_files"] = json!(s["relay_files"] == true);
     v["installed"] = json!(installed);
     v["enabled"] = json!(on);
     v["log"] = json!(tail(&dir(data).join("link.log"), 12));
@@ -308,6 +313,21 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
         "link.admit" => {
             let key = arg(args, "key");
             cli(&["admit", safe(&key)?, if args["on"] == true { "on" } else { "off" }], None)?;
+            Ok(status(data))
+        }
+        "link.files_only" => {
+            let key = arg(args, "key");
+            cli(&["files-only", safe(&key)?, if args["on"] == true { "on" } else { "off" }], None)?;
+            Ok(status(data))
+        }
+        // 파일전송으로 열 폴더. mode 는 ro, rw, off
+        "link.share" => {
+            let (path, mode) = (arg(args, "path"), arg(args, "mode"));
+            cli(&["share", safe(&path)?, safe(&mode)?], None)?;
+            Ok(status(data))
+        }
+        "link.relay_files" => {
+            cli(&["set", "relay-files", if args["on"] == true { "on" } else { "off" }], None)?;
             Ok(status(data))
         }
         "link.accept" => {

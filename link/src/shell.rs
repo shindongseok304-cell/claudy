@@ -19,9 +19,21 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, SeekFrom};
 use tokio::sync::mpsc;
 
+/// 상대에게 여는 범위
+#[derive(Debug, Clone, Default)]
+pub struct Give {
+    /// 파일을 주고받지 않는다(중개 서버로 파일을 보내지 않기로 한 상대)
+    pub no_files: bool,
+    /// 파일만 주고받는다. 명령과 화면은 열지 않는다
+    pub only_files: bool,
+    /// 파일전송에 열어 둔 폴더. 비면 모두
+    pub shares: Vec<crate::store::Share>,
+}
+
 /// 통로 하나를 끝까지 처리한다. allowed 가 거짓이 되면(승인 취소, 받기 끔) 곧 끊는다
+/// give 는 그 상대에게 여는 범위다
 /// route 가 있으면 이 PC 가 아니라 이 PC 의 ssh 로 갈 수 있는 그 PC 를 내준다
-pub async fn serve<S>(stream: S, route: Option<Route>, allowed: impl Fn() -> bool) -> Result<(), String>
+pub async fn serve<S>(stream: S, route: Option<Route>, give: Give, allowed: impl Fn() -> bool) -> Result<(), String>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -33,7 +45,7 @@ where
     cfg.inactivity_timeout = None;
     cfg.keepalive_interval = Some(Duration::from_secs(20));
     cfg.max_channels = 32;
-    let run = russh::server::run_stream(Arc::new(cfg), stream, Guest { route: route.map(Arc::new), ..Guest::default() }).await.map_err(|e| e.to_string())?;
+    let run = russh::server::run_stream(Arc::new(cfg), stream, Guest { route: route.map(Arc::new), give, ..Guest::default() }).await.map_err(|e| e.to_string())?;
     let h = run.handle();
     let watch = async {
         while allowed() {
@@ -106,6 +118,7 @@ struct Guest {
     route: Option<Arc<Route>>,
     open: HashMap<ChannelId, Channel<Msg>>,
     size: HashMap<ChannelId, (String, PtySize)>,
+    give: Give,
 }
 
 fn size(cols: u32, rows: u32) -> PtySize {
@@ -114,7 +127,7 @@ fn size(cols: u32, rows: u32) -> PtySize {
 
 impl Guest {
     fn start(&mut self, id: ChannelId, command: Option<String>, session: &mut Session) -> Result<(), russh::Error> {
-        let (Some((term, size)), true) = (self.size.remove(&id), self.open.contains_key(&id)) else { return session.channel_failure(id) };
+        let (Some((term, size)), true) = (self.size.remove(&id), self.open.contains_key(&id) && !self.give.only_files) else { return session.channel_failure(id) };
         match terminal(&term, size, command, self.route.as_deref()) {
             Ok(t) => {
                 session.channel_success(id)?;
@@ -141,7 +154,7 @@ impl Handler for Guest {
     }
     /// 원격 화면. 이 PC 안의 포트로만 잇는다
     async fn channel_open_direct_tcpip(&mut self, ch: Channel<Msg>, host: &str, port: u32, _: &str, _: u32, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
-        let port = u16::try_from(port).ok().filter(|_| host == "127.0.0.1" || host == "localhost");
+        let port = u16::try_from(port).ok().filter(|_| !self.give.only_files && (host == "127.0.0.1" || host == "localhost"));
         let Some(port) = port else {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
@@ -185,7 +198,7 @@ impl Handler for Guest {
             return self.start(id, Some(command), session);
         }
         // 화면 없이 부른 명령. PC 의 Claudy 와 scp 가 쓴다
-        let Some(ch) = self.open.remove(&id) else { return session.channel_failure(id) };
+        let Some(ch) = self.open.remove(&id).filter(|_| !self.give.only_files) else { return session.channel_failure(id) };
         match plain(&command, self.route.as_deref()) {
             Ok(p) => {
                 session.channel_success(id)?;
@@ -196,7 +209,7 @@ impl Handler for Guest {
         }
     }
     async fn subsystem_request(&mut self, id: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
-        let Some(ch) = self.open.remove(&id).filter(|_| name == "sftp") else { return session.channel_failure(id) };
+        let Some(ch) = self.open.remove(&id).filter(|_| name == "sftp" && !self.give.no_files) else { return session.channel_failure(id) };
         if let Some(r) = self.route.clone().filter(|r| r.remote()) {
             return match r.ssh(&["-s"], &["sftp"]) {
                 Ok(p) => {
@@ -209,7 +222,7 @@ impl Handler for Guest {
         }
         session.channel_success(id)?;
         let (near, far) = tokio::io::duplex(256 * 1024);
-        russh_sftp::server::run(far, Files::default()).await;
+        russh_sftp::server::run(far, Files { shares: self.give.shares.clone(), ..Files::default() }).await;
         tokio::spawn(files(ch, near));
         Ok(())
     }
@@ -471,6 +484,7 @@ enum Item {
 struct Files {
     items: HashMap<Vec<u8>, Item>,
     next: u64,
+    shares: Vec<crate::store::Share>,
 }
 
 /// SFTP 의 길을 이 PC 의 길로. Windows 는 /C:/Users 꼴로 주고받는다
@@ -507,11 +521,6 @@ fn ok(id: u32) -> Status {
     Status { id, status_code: StatusCode::Ok, error_message: String::new(), language_tag: "en-US".into() }
 }
 
-/// Windows 에서 「/」 는 드라이브 목록이다
-fn drives(p: &SftpString) -> bool {
-    cfg!(windows) && p.as_bytes() == b"/"
-}
-
 fn folder() -> FileAttributes {
     let mut a = FileAttributes::empty();
     a.permissions = Some(0o755);
@@ -519,7 +528,46 @@ fn folder() -> FileAttributes {
     a
 }
 
+/// / 아래의 길을 조각으로 나눈다. .. 로 / 위로 올라가지 못한다
+fn parts(p: &SftpString) -> Result<Vec<String>, StatusCode> {
+    let s = std::str::from_utf8(p.as_bytes()).map_err(|_| StatusCode::NoSuchFile)?;
+    let mut v = Vec::new();
+    for x in s.split('/') {
+        match x {
+            "" | "." => {}
+            ".." => drop(v.pop()),
+            x if x.contains('\0') || cfg!(windows) && x.contains(['\\', ':']) => return Err(StatusCode::NoSuchFile),
+            x => v.push(x.to_string()),
+        }
+    }
+    Ok(v)
+}
+
 impl Files {
+    /// 열어 둔 폴더의 목록이나 드라이브 목록을 보일 자리
+    fn top(&self, p: &SftpString) -> bool {
+        if self.shares.is_empty() { cfg!(windows) && p.as_bytes() == b"/" } else { parts(p).is_ok_and(|v| v.is_empty()) }
+    }
+    /// 실제 길. 열어 둔 폴더가 있으면 그 밖으로 나가는 길(링크 포함)과 읽기만 여는 폴더에 쓰는 것을 막는다
+    fn at(&self, p: &SftpString, write: bool) -> Result<PathBuf, StatusCode> {
+        if self.shares.is_empty() {
+            return local(p);
+        }
+        let v = parts(p)?;
+        let s = v.first().and_then(|n| self.shares.iter().find(|s| s.name == *n)).ok_or(if write { StatusCode::PermissionDenied } else { StatusCode::NoSuchFile })?;
+        if write && (!s.write || v.len() == 1) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let base = std::fs::canonicalize(&s.path).map_err(bad)?;
+        let to = v[1..].iter().fold(base.clone(), |a, x| a.join(x));
+        let real = match std::fs::canonicalize(&to) {
+            Ok(r) => r,
+            // 아직 없는 이름은 그 폴더로 본다. 끊어진 링크를 따라 밖에 만들지 않는다
+            Err(_) if std::fs::symlink_metadata(&to).is_err() => std::fs::canonicalize(to.parent().ok_or(StatusCode::NoSuchFile)?).map_err(bad)?,
+            Err(e) => return Err(bad(e)),
+        };
+        if real.starts_with(&base) { Ok(to) } else { Err(StatusCode::PermissionDenied) }
+    }
     fn keep(&mut self, id: u32, i: Item) -> Result<Handle, StatusCode> {
         if self.items.len() >= 256 {
             return Err(StatusCode::Failure);
@@ -537,9 +585,25 @@ impl Files {
     }
 }
 
+/// 고친 시각을 보낸 쪽과 같게 한다. 이어 받을 때 같은 파일인지 이것으로 안다
+fn stamp(f: std::fs::File, t: u32) -> Result<(), StatusCode> {
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(t as u64)).map_err(bad)
+}
+
 async fn change(p: PathBuf, a: &FileAttributes) -> Result<(), StatusCode> {
     if let Some(n) = a.size {
         tokio::fs::OpenOptions::new().write(true).open(&p).await.map_err(bad)?.set_len(n).await.map_err(bad)?;
+    }
+    if let Some(t) = a.mtime {
+        let mut o = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut o, 0x0100);
+        #[cfg(unix)]
+        o.read(true);
+        // 폴더의 시각은 바꾸지 못해도 넘어간다
+        if let Ok(f) = o.open(&p) {
+            stamp(f, t)?;
+        }
     }
     #[cfg(unix)]
     if let Some(m) = a.permissions {
@@ -563,7 +627,7 @@ impl russh_sftp::server::Handler for Files {
             let new = flags.contains(OpenFlags::CREATE);
             o.create(new).create_new(new && flags.contains(OpenFlags::EXCLUDE)).truncate(flags.contains(OpenFlags::TRUNCATE) && !flags.contains(OpenFlags::APPEND));
         }
-        let f = o.open(local(&path)?).await.map_err(bad)?;
+        let f = o.open(self.at(&path, w)?).await.map_err(bad)?;
         if f.metadata().await.map_err(bad)?.is_dir() {
             return Err(StatusCode::Failure);
         }
@@ -593,18 +657,18 @@ impl russh_sftp::server::Handler for Files {
         Ok(ok(id))
     }
     async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        let attrs = if drives(&path) { folder() } else { (&tokio::fs::symlink_metadata(local(&path)?).await.map_err(bad)?).into() };
+        let attrs = if self.top(&path) { folder() } else { (&tokio::fs::symlink_metadata(self.at(&path, false)?).await.map_err(bad)?).into() };
         Ok(Attrs { id, attrs })
     }
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        let attrs = if drives(&path) { folder() } else { (&tokio::fs::metadata(local(&path)?).await.map_err(bad)?).into() };
+        let attrs = if self.top(&path) { folder() } else { (&tokio::fs::metadata(self.at(&path, false)?).await.map_err(bad)?).into() };
         Ok(Attrs { id, attrs })
     }
     async fn fstat(&mut self, id: u32, h: SftpHandle) -> Result<Attrs, StatusCode> {
         Ok(Attrs { id, attrs: (&self.file(&h)?.metadata().await.map_err(bad)?).into() })
     }
     async fn setstat(&mut self, id: u32, path: SftpString, a: FileAttributes) -> Result<Status, StatusCode> {
-        change(local(&path)?, &a).await?;
+        change(self.at(&path, true)?, &a).await?;
         Ok(ok(id))
     }
     async fn fsetstat(&mut self, id: u32, h: SftpHandle, a: FileAttributes) -> Result<Status, StatusCode> {
@@ -612,14 +676,20 @@ impl russh_sftp::server::Handler for Files {
         if let Some(n) = a.size {
             f.set_len(n).await.map_err(bad)?;
         }
+        if let Some(t) = a.mtime {
+            f.flush().await.map_err(bad)?;
+            stamp(f.try_clone().await.map_err(bad)?.into_std().await, t)?;
+        }
         Ok(ok(id))
     }
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
         let mut l = Vec::new();
-        if drives(&path) {
+        if self.top(&path) && !self.shares.is_empty() {
+            l.extend(self.shares.iter().map(|s| File::new(s.name.clone(), folder())));
+        } else if self.top(&path) {
             l.extend((b'A'..=b'Z').map(|c| format!("{}:", c as char)).filter(|d| std::path::Path::new(&format!("{d}\\")).exists()).map(|d| File::new(d, folder())));
         } else {
-            let mut d = tokio::fs::read_dir(local(&path)?).await.map_err(bad)?;
+            let mut d = tokio::fs::read_dir(self.at(&path, false)?).await.map_err(bad)?;
             while let Some(e) = d.next_entry().await.map_err(bad)? {
                 // 읽는 사이에 사라진 파일은 건너뛴다
                 if let Ok(m) = e.metadata().await {
@@ -638,25 +708,30 @@ impl russh_sftp::server::Handler for Files {
         Ok(Name { id, files })
     }
     async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
-        tokio::fs::remove_file(local(&path)?).await.map_err(bad)?;
+        tokio::fs::remove_file(self.at(&path, true)?).await.map_err(bad)?;
         Ok(ok(id))
     }
     async fn mkdir(&mut self, id: u32, path: SftpString, _: FileAttributes) -> Result<Status, StatusCode> {
-        tokio::fs::create_dir(local(&path)?).await.map_err(bad)?;
+        tokio::fs::create_dir(self.at(&path, true)?).await.map_err(bad)?;
         Ok(ok(id))
     }
     /// 빈 폴더만 지운다
     async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
-        tokio::fs::remove_dir(local(&path)?).await.map_err(bad)?;
+        tokio::fs::remove_dir(self.at(&path, true)?).await.map_err(bad)?;
         Ok(ok(id))
     }
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let p = if drives(&path) { "/".into() } else { remote(&tokio::fs::canonicalize(local(&path)?).await.map_err(bad)?) };
+        let p = if self.top(&path) {
+            "/".into()
+        } else if !self.shares.is_empty() {
+            std::fs::symlink_metadata(self.at(&path, false)?).map_err(bad)?;
+            format!("/{}", parts(&path)?.join("/"))
+        } else { remote(&tokio::fs::canonicalize(local(&path)?).await.map_err(bad)?) };
         Ok(Name { id, files: vec![File::dummy(p)] })
     }
     /// 있는 파일은 덮어쓰지 않는다
     async fn rename(&mut self, id: u32, from: SftpString, to: SftpString) -> Result<Status, StatusCode> {
-        let (from, to) = (local(&from)?, local(&to)?);
+        let (from, to) = (self.at(&from, true)?, self.at(&to, true)?);
         if tokio::fs::symlink_metadata(&to).await.is_ok() {
             return Err(StatusCode::Failure);
         }

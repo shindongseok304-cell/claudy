@@ -42,9 +42,15 @@ async fn recv_bin(ws: &mut Ws, secs: u64) -> Result<Vec<u8>, String> {
     }
 }
 
+enum Road {
+    /// 중개 서버를 거친다. 암호 상태가 커서 상자에 둔다
+    Relay(Box<(Ws, snow::TransportState)>),
+    /// 기기끼리 바로 잇는다. QUIC 이 암호화하고 상대는 direct 가 확인했다
+    Direct(quinn::SendStream, quinn::RecvStream),
+}
+
 pub struct Channel {
-    ws: Ws,
-    t: snow::TransportState,
+    road: Road,
     /// 상대 기기의 공개 키(base64url). 핸드셰이크로 확인된 값이다
     pub remote: String,
 }
@@ -77,24 +83,58 @@ pub async fn handshake(mut ws: Ws, initiator: bool, private: &[u8]) -> Result<Ch
     }
     let remote = hs.get_remote_static().map(util::b64).ok_or("상대 기기 키를 받지 못했습니다")?;
     let t = hs.into_transport_mode().map_err(bad)?;
-    Ok(Channel { ws, t, remote })
+    Ok(Channel { road: Road::Relay(Box::new((ws, t))), remote })
 }
 
 impl Channel {
+    pub(crate) fn direct(s: quinn::SendStream, r: quinn::RecvStream, remote: &str) -> Self {
+        Channel { road: Road::Direct(s, r), remote: remote.into() }
+    }
+
+    /// 중개 서버를 거치지 않는 통로인가
+    pub fn is_direct(&self) -> bool {
+        matches!(self.road, Road::Direct(..))
+    }
+
     async fn send_frame(&mut self, tag: u8, data: &[u8]) -> Result<(), String> {
+        let (ws, t) = match &mut self.road {
+            Road::Relay(r) => (&mut r.0, &mut r.1),
+            Road::Direct(s, _) => {
+                let mut m = (data.len() as u32).to_be_bytes().to_vec();
+                m.extend_from_slice(data);
+                return s.write_all(&m).await.map_err(|e| format!("통로 쓰기 실패: {e}"));
+            }
+        };
         let mut plain = Vec::with_capacity(data.len() + 1);
         plain.push(tag);
         plain.extend_from_slice(data);
         let mut out = vec![0u8; plain.len() + 64];
-        let n = self.t.write_message(&plain, &mut out).map_err(|e| format!("암호화 실패: {e}"))?;
+        let n = t.write_message(&plain, &mut out).map_err(|e| format!("암호화 실패: {e}"))?;
         out.truncate(n);
-        self.ws.send(Message::binary(out)).await.map_err(|e| format!("통로 쓰기 실패: {e}"))
+        ws.send(Message::binary(out)).await.map_err(|e| format!("통로 쓰기 실패: {e}"))
     }
 
     async fn recv_frame(&mut self, secs: u64) -> Result<(u8, Vec<u8>), String> {
-        let m = recv_bin(&mut self.ws, secs).await?;
+        let (ws, t) = match &mut self.road {
+            Road::Relay(r) => (&mut r.0, &mut r.1),
+            Road::Direct(_, r) => {
+                let read = async {
+                    let mut n = [0u8; 4];
+                    r.read_exact(&mut n).await.map_err(|_| "통로가 닫혔습니다".to_string())?;
+                    let n = u32::from_be_bytes(n) as usize;
+                    if n > 1 << 20 {
+                        return Err("제어 메시지가 너무 깁니다".into());
+                    }
+                    let mut b = vec![0u8; n];
+                    r.read_exact(&mut b).await.map_err(|_| "통로가 닫혔습니다".to_string())?;
+                    Ok((TAG_CTRL, b))
+                };
+                return tokio::time::timeout(std::time::Duration::from_secs(secs), read).await.map_err(|_| "상대 기기가 응답하지 않습니다".to_string())?;
+            }
+        };
+        let m = recv_bin(ws, secs).await?;
         let mut out = vec![0u8; m.len()];
-        let n = self.t.read_message(&m, &mut out).map_err(|e| format!("복호화 실패: {e}"))?;
+        let n = t.read_message(&m, &mut out).map_err(|e| format!("복호화 실패: {e}"))?;
         if n == 0 {
             return Err("빈 메시지".into());
         }
@@ -116,14 +156,53 @@ impl Channel {
         serde_json::from_slice(&data).map_err(|e| format!("제어 메시지 해석 실패: {e}"))
     }
 
-    pub async fn close(mut self) {
-        let _ = self.ws.close(None).await;
+    pub async fn close(self) {
+        match self.road {
+            Road::Relay(mut r) => drop(r.0.close(None).await),
+            // 보낸 말이 닿은 뒤에 닫는다
+            Road::Direct(mut s, _) => {
+                let _ = s.finish();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), s.stopped()).await;
+            }
+        }
     }
 
     /// 연결(PC 는 TCP, 휴대기기는 앱 안의 SSH)과 통로를 양방향으로 잇는다. 한쪽이 끝나면 둘 다 닫는다. (보낸 바이트, 받은 바이트)
     pub async fn pump<S: AsyncRead + AsyncWrite>(self, stream: S) -> (u64, u64) {
-        let Channel { ws, t, .. } = self;
         let (mut tr, mut tw) = tokio::io::split(stream);
+        let (ws, t) = match self.road {
+            Road::Relay(r) => *r,
+            Road::Direct(mut s, mut r) => {
+                use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+                let (up, down) = (AtomicU64::new(0), AtomicU64::new(0));
+                let send = async {
+                    let mut b = vec![0u8; 64 * 1024];
+                    while let Ok(n @ 1..) = tr.read(&mut b).await {
+                        if s.write_all(&b[..n]).await.is_err() {
+                            break;
+                        }
+                        up.fetch_add(n as u64, Relaxed);
+                    }
+                };
+                let recv = async {
+                    while let Ok(Some(c)) = r.read_chunk(256 * 1024, true).await {
+                        if tw.write_all(&c.bytes).await.is_err() {
+                            break;
+                        }
+                        down.fetch_add(c.bytes.len() as u64, Relaxed);
+                    }
+                };
+                tokio::select! {
+                    _ = send => {}
+                    _ = recv => {}
+                }
+                let _ = tw.shutdown().await;
+                let _ = s.finish();
+                // 끝에 보낸 것이 닿을 때까지 기다린다
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), s.stopped()).await;
+                return (up.load(Relaxed), down.load(Relaxed));
+            }
+        };
         let (mut tx, mut rx) = ws.split();
         // 암호 상태는 잠깐씩만 잡는다. 보내기를 기다리는 동안에도 받기가 돌아야 양쪽이 함께 보낼 때 멈추지 않는다
         let t = std::sync::Mutex::new(t);

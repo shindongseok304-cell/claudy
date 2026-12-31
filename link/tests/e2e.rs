@@ -17,15 +17,17 @@ use tokio::sync::watch;
 struct Net {
     idp: MockIdp,
     relay: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
 }
 
 async fn net(opts: MockOpts, relay_audience: &str) -> Net {
+    agent::STUN.store(false, std::sync::atomic::Ordering::Relaxed);
     let idp = idp::mock_idp(TcpListener::bind("127.0.0.1:0").await.unwrap(), opts).await.unwrap();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay = l.local_addr().unwrap();
     let v = Verifier::new(&idp.jwks_url(), &[idp.issuer()], relay_audience);
-    tokio::spawn(relay::serve(l, RelayOpts::new(vec![v])));
-    Net { idp, relay }
+    let task = tokio::spawn(async move { relay::serve(l, RelayOpts::new(vec![v])).await });
+    Net { idp, relay, task }
 }
 
 struct Device {
@@ -215,6 +217,27 @@ async fn two_devices_same_account_talk_both_ways() {
     assert_eq!((x, y, z), (3, 4, 5));
 }
 
+/// 자료는 두 기기가 직접 주고받는다. 이어진 뒤에는 중개 서버로 통로를 열지 않는다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn data_goes_straight_between_devices() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    let e = echo_server().await;
+    serve_on(&a, e, true);
+    serve_on(&b, e, true);
+    let direct = |s: &Status, d: &Device| s.devices.iter().any(|x| x.public == d.public && x.route == "direct");
+    wait(&a.store, "a 가 b 와 직접 연결", |s| direct(s, &b)).await;
+    wait(&b.store, "b 가 a 와 직접 연결", |s| direct(s, &a)).await;
+    let (a_to_b, b_to_a) = (approve(&a, &b, "pc-b").await, approve(&b, &a, "pc-a").await);
+    let big: Vec<u8> = (0..20_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    // 중개 서버가 새 통로를 받지 못하게 한다. 그래도 자료는 오간다
+    assert_eq!(round_trip(a_to_b, b"ready").await, 5);
+    net.task.abort();
+    let (x, y) = tokio::join!(round_trip(a_to_b, &big), round_trip(b_to_a, &big));
+    assert_eq!((x, y), (big.len(), big.len()));
+}
+
 /// 로그인만 하면 승인 없이 양쪽으로 오간다. 끊은 기기와 꺼 둔 받기는 그대로 막힌다
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn login_connects_devices_until_cut() {
@@ -355,8 +378,8 @@ async fn naver_and_google_accounts_are_separate() {
     let relay = l.local_addr().unwrap();
     let vs = vec![Verifier::new(&g.jwks_url(), &[g.issuer()], "mock-client"), Verifier::new(&n.jwks_url(), &[n.issuer()], "naver-client").named("naver")];
     tokio::spawn(relay::serve(l, RelayOpts::new(vs)));
-    let gnet = Net { idp: g, relay };
-    let nnet = Net { idp: n, relay };
+    let gnet = Net { idp: g, relay, task: tokio::spawn(async {}) };
+    let nnet = Net { idp: n, relay, task: tokio::spawn(async {}) };
     let mut nav = Vec::new();
     for name in ["nv-a", "nv-b"] {
         let store = new_store(&nnet, name, "shin");
@@ -636,6 +659,84 @@ async fn approved_pcs_open_each_other_without_password() {
     b.store.save_peers(&p).unwrap();
     let r = ssh(&a, &b.public, "", &["echo no"], vec![]).await;
     assert!(!r.status.success() && r.stdout.is_empty());
+}
+
+/// 파일전송에 열어 둔 폴더 밖으로 나가지 못하고, 파일만 주고받게 한 기기는 명령을 쓰지 못한다
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shared_folders_and_files_only() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    let dir = b.store.dir.join("t");
+    for d in ["자료", "받는 곳", "밖"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+        std::fs::write(dir.join(d).join("a.txt"), d).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("밖"), dir.join("받는 곳/샛길")).unwrap();
+    std::os::unix::fs::symlink(dir.join("밖/없음"), dir.join("받는 곳/끊김")).unwrap();
+    let set = |f: &dyn Fn(&mut store::Settings)| {
+        let mut s = b.store.settings();
+        s.accept(true);
+        f(&mut s);
+        b.store.save_settings(&s).unwrap();
+    };
+    set(&|s| {
+        s.share(dir.join("자료").to_str().unwrap(), false).unwrap();
+        s.share(dir.join("받는 곳").to_str().unwrap(), true).unwrap();
+    });
+    wait(&a.store, "연결", |s| s.devices.iter().any(|d| d.public == b.public && d.online && d.route == "direct")).await;
+    let mut p = a.store.peers();
+    p.peers[0].ports = BTreeMap::from([("shell".to_string(), free_port().await)]);
+    a.store.save_peers(&p).unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let sftp = async |batch: String| {
+        let proxy = format!("ProxyCommand=\"{}\" --dir \"{}\" --file-secrets dial {} \"\"", env!("CARGO_BIN_EXE_claudy-link"), a.store.dir.display(), b.public);
+        let mut c = tokio::process::Command::new("sftp");
+        c.args(["-q", "-F", "none", "-b", "-", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", &proxy, "claudy@claudy-link"]);
+        c.env("LC_ALL", "en_US.UTF-8").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        let mut p = c.spawn().unwrap();
+        p.stdin.take().unwrap().write_all(batch.as_bytes()).await.unwrap();
+        let o = tokio::time::timeout(Duration::from_secs(20), p.wait_with_output()).await.unwrap().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, t) = sftp("pwd\nls -1\nls -1 자료\n".into()).await;
+    assert!(ok && t.contains("directory: /\n") && t.contains("자료") && t.contains("받는 곳") && !t.contains("밖"), "{t}");
+    let mine = a.store.dir.join("m.txt");
+    std::fs::write(&mine, "mine").unwrap();
+    let m = mine.display();
+    assert!(sftp(format!("put {m} \"/받는 곳/새것\"\nrename \"/받는 곳/새것\" \"/받는 곳/b\"\nmkdir \"/받는 곳/안\"\nput {m} \"/받는 곳/안/c\"\n")).await.0);
+    assert_eq!(std::fs::read(dir.join("받는 곳/안/c")).unwrap(), b"mine");
+    for bad in [
+        format!("put {m} /자료/x"),
+        "rm /자료/a.txt".into(),
+        "rename /자료/a.txt \"/받는 곳/a2\"".into(),
+        format!("put {m} \"/받는 곳/샛길/x\""),
+        format!("put {m} \"/받는 곳/끊김\""),
+        format!("get \"/받는 곳/샛길/a.txt\" {m}"),
+        "ls \"/받는 곳/../../밖\"".into(),
+        format!("ls \"{}\"", dir.join("밖").display()),
+        "rmdir \"/받는 곳\"".into(),
+        "mkdir /새폴더".into(),
+    ] {
+        let (ok, t) = sftp(bad.clone() + "\n").await;
+        assert!(!ok, "{bad}: {t}");
+    }
+    assert_eq!(std::fs::read_dir(dir.join("밖")).unwrap().count(), 1);
+    // 명령은 아직 된다. 파일만으로 바꾸면 명령, 화면, 다른 서비스가 모두 막히고 파일은 된다
+    assert_eq!(ssh(&a, &b.public, "", &["echo yes"], vec![]).await.stdout, b"yes\n");
+    set(&|s| { s.files_only.insert(a.public.clone()); });
+    assert!(sftp("ls\n".into()).await.0);
+    for x in [&["echo no"][..], &["-tt", "echo no"], &["-W", "127.0.0.1:22"]] {
+        let r = ssh(&a, &b.public, "", x, vec![]).await;
+        assert!(!r.status.success() && r.stdout.is_empty(), "{x:?} {r:?}");
+    }
+    let echo = echo_server().await;
+    set(&|s| { s.services.insert("ssh".into(), echo); });
+    let port = approve(&a, &b, "pc-b").await;
+    assert_eq!(round_trip(port, b"no").await, 0);
+    set(&|s| s.files_only.clear());
+    assert_eq!(round_trip(port, b"yes").await, 3);
 }
 
 #[test]

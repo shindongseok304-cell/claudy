@@ -284,6 +284,27 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             }
             store.save_settings(&s)
         }
+        // 파일전송으로 열어 둘 폴더: share <폴더> ro|rw|off
+        "share" => {
+            let mut s = store.settings();
+            match arg(2).as_str() {
+                "off" => s.shares.retain(|x| x.path != arg(1)),
+                w @ ("ro" | "rw") => s.share(&arg(1), w == "rw")?,
+                _ => return Err("share <폴더> ro|rw|off".into()),
+            }
+            store.save_settings(&s)
+        }
+        // 그 기기와 파일만 주고받기
+        "files-only" => {
+            let d = pick(&read_status(&store).devices, &arg(1))?;
+            let mut s = store.settings();
+            if arg(2) == "on" {
+                s.files_only.insert(d.public.clone());
+            } else {
+                s.files_only.remove(&d.public);
+            }
+            store.save_settings(&s)
+        }
         "set" => {
             let mut s = store.settings();
             let v = arg(2);
@@ -301,6 +322,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 "token-url" => s.token_url = v,
                 "name" => s.device_name = v,
                 "login-hint" => s.login_hint = v,
+                "relay-files" => s.relay_files = v == "on",
                 other => return Err(format!("모르는 항목: {other}")),
             }
             store.save_settings(&s)
