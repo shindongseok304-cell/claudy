@@ -24,6 +24,8 @@ pub const SERVICE: &str = "direct";
 /// 자기의 바깥 주소를 알려 주는 공개 STUN 서버. 주소를 묻는 것 말고는 아무것도 보내지 않는다
 const STUN: [(&str, u16); 2] = [("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478)];
 const PUNCH: &[u8] = b"claudy";
+/// 걸어온 연결이 이만큼 지나도 붙지 않으면 되건다
+const BACK: Duration = Duration::from_secs(3);
 /// 내 공유기는 지나고 상대에게는 닿지 않을 만큼의 거리
 const NEAR: u32 = 5;
 pub use quinn::Connection as Link;
@@ -35,7 +37,7 @@ const REST: Duration = Duration::from_secs(60);
 pub struct Direct {
     cert: CertificateDer<'static>,
     key: Vec<u8>,
-    conns: Mutex<HashMap<String, Vec<Connection>>>,
+    conns: Mutex<HashMap<String, Vec<(Connection, Instant)>>>,
     /// 다시 해 볼 때, 까닭, 실패한 때
     failed: Mutex<HashMap<String, (Instant, String, Instant)>>,
     /// 한 기기에는 한 번에 하나만 건다
@@ -59,12 +61,12 @@ impl Direct {
     pub fn live(&self, peer: &str) -> Option<Connection> {
         let mut l = lock(&self.conns);
         let v = l.get_mut(peer)?;
-        v.retain(|c| c.close_reason().is_none());
-        v.last().cloned()
+        v.retain(|c| c.0.close_reason().is_none());
+        v.last().map(|c| c.0.clone())
     }
 
     fn keep(&self, peer: &str, c: &Connection) {
-        lock(&self.conns).entry(peer.into()).or_default().push(c.clone());
+        lock(&self.conns).entry(peer.into()).or_default().push((c.clone(), Instant::now()));
         lock(&self.failed).remove(peer);
     }
 
@@ -101,7 +103,7 @@ impl Direct {
         lock(&self.conns).retain(|k, v| {
             let y = ok(k);
             if !y {
-                v.iter().for_each(|c| c.close(0u32.into(), b""));
+                v.iter().for_each(|c| c.0.close(0u32.into(), b""));
             }
             y
         });
@@ -167,10 +169,24 @@ impl Direct {
         json!({ "open": SERVICE, "ok": true, "addrs": addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "cert": util::b64(&util::sha256(&[&self.cert])) })
     }
 
-    /// 거는 쪽. 중개 서버를 거친 통로로 주소를 주고받고 바로 붙는다
-    pub async fn dial(&self, peer: &str, mut ch: Channel) -> Result<Connection, String> {
+    /// 상대가 걸어온 연결이 생길 때까지 기다린다
+    pub async fn arrived(&self, peer: &str) -> Connection {
+        loop {
+            if let Some(c) = self.live(peer) {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// 거는 쪽. 중개 서버를 거친 통로로 주소를 주고받고 바로 붙는다.
+    /// 어떤 망은 한쪽에서 걸 때만 이어진다. 그래서 받는 쪽도 잠시 뒤 되건다. back 은 그렇게 되거는 것이다
+    pub async fn dial(&self, peer: &str, mut ch: Channel, back: bool) -> Result<Connection, String> {
         let r = async {
-            let (sock, hello) = self.prepare().await?;
+            let (sock, mut hello) = self.prepare().await?;
+            if back {
+                hello["back"] = true.into();
+            }
             ch.send_ctrl(&hello).await?;
             let a = ch.recv_ctrl().await?;
             if a["ok"] != true {
@@ -207,7 +223,26 @@ impl Direct {
             }
         }
         ch.close().await;
-        if n == 0 { Err("직접 연결이 들어오지 않았습니다".into()) } else { Ok(()) }
+        if n == 0 && self.live(peer).is_none() { Err("직접 연결이 들어오지 않았습니다".into()) } else { Ok(()) }
+    }
+
+    /// 걸어온 상대에게 되걸어야 하면 기다렸다가 알린다. 되건 것에는 다시 되걸지 않는다
+    pub async fn unanswered(&self, peer: &str, req: &Value) -> bool {
+        // 이어져 있으면 걸지 않는다. 새로 걸어왔으면 상대가 다시 켜진 것이므로 남은 연결은 죽은 것이다. 방금 붙은 것은 서로 동시에 건 것일 수 있다
+        if let Some(v) = lock(&self.conns).get_mut(peer) {
+            v.retain(|c| {
+                let new = c.1.elapsed() < Duration::from_secs(5);
+                if !new {
+                    c.0.close(0u32.into(), b"");
+                }
+                new
+            });
+        }
+        if req["back"] == true {
+            return false;
+        }
+        tokio::time::sleep(BACK).await;
+        self.live(peer).is_none()
     }
 
     /// 상대가 걸어올 문. 상대에게 먼저 보내 길을 만들어 둔다

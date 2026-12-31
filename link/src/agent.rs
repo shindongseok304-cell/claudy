@@ -510,7 +510,7 @@ impl Session {
             if self.ctx.direct.live(&d.public).is_none() && !self.ctx.direct.resting(&d.public) {
                 let (ctx, public, done) = (self.ctx.clone(), d.public.clone(), done.clone());
                 tokio::spawn(async move {
-                    let _ = connect(&ctx, &public, false).await;
+                    let _ = connect(&ctx, &public, false, false).await;
                     let _ = done.send(());
                 });
             }
@@ -852,7 +852,7 @@ pub async fn dial(store: &Store, public: &str, via: &str) -> Result<(), String> 
 }
 
 /// 직접 연결을 하나 마련한다. 이미 있으면 그것을 준다. now 면 조금 전에 실패했어도 다시 해 본다
-async fn connect(ctx: &Arc<Ctx>, peer: &str, now: bool) -> Result<quinn::Connection, String> {
+async fn connect(ctx: &Arc<Ctx>, peer: &str, now: bool, back: bool) -> Result<quinn::Connection, String> {
     let asked = Instant::now();
     let turn = ctx.direct.turn(peer);
     let _one = turn.lock().await;
@@ -863,12 +863,19 @@ async fn connect(ctx: &Arc<Ctx>, peer: &str, now: bool) -> Result<quinn::Connect
     if ctx.direct.resting(peer) && !(now && ctx.direct.before(peer, asked)) {
         return Err(ctx.direct.why(peer).unwrap_or_else(|| "상대 기기가 답하지 않습니다".into()));
     }
-    let r = match channel(ctx, peer).await {
-        Ok(ch) => ctx.direct.dial(peer, ch).await,
-        Err(e) => {
-            ctx.direct.pause(peer);
-            Err(e)
+    let dial = async {
+        match channel(ctx, peer).await {
+            Ok(ch) => ctx.direct.dial(peer, ch, back).await,
+            Err(e) => {
+                ctx.direct.pause(peer);
+                Err(e)
+            }
         }
+    };
+    // 거는 동안 상대가 걸어온 연결이 먼저 붙으면 그것을 쓴다
+    let r = tokio::select! {
+        r = dial => r,
+        c = ctx.direct.arrived(peer) => return Ok(c),
     };
     ctx.direct.news.notify_one();
     match r {
@@ -908,7 +915,7 @@ async fn reach(ctx: &Arc<Ctx>, peer: &str, q: &serde_json::Value, now: bool) -> 
             None => {
                 // 기다리다 그만두어도 잇는 일은 끝까지 한다
                 let (c2, p2) = (ctx.clone(), peer.to_string());
-                let r = tokio::spawn(async move { connect(&c2, &p2, now).await }).await.map_err(|e| e.to_string())?;
+                let r = tokio::spawn(async move { connect(&c2, &p2, now, false).await }).await.map_err(|e| e.to_string())?;
                 r.map_err(|e| format!("기기끼리 직접 연결하지 못해 접속하지 않았습니다. {e}"))?
             }
         };
@@ -983,6 +990,12 @@ async fn request(ctx: &Arc<Ctx>, mut chan: noise::Channel) -> Result<(), String>
     let refuse = |why: &str| serde_json::json!({ "ok": false, "err": why });
     // 길만 마련한다. 그 길로 들어오는 요청은 아래에서 하나씩 다시 가린다
     if service == direct::SERVICE && !chan.is_direct() && !s.refused.contains(&peer.public) {
+        let (c2, p2, q2) = (ctx.clone(), peer.public.clone(), req.clone());
+        tokio::spawn(async move {
+            if c2.direct.unanswered(&p2, &q2).await {
+                let _ = connect(&c2, &p2, true, true).await;
+            }
+        });
         let (c2, p2) = (ctx.clone(), peer.public.clone());
         return ctx.direct.answer(&peer.public, chan, &req, |c| drop(tokio::spawn(serve(c2.clone(), p2.clone(), c)))).await;
     }
