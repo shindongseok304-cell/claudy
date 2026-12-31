@@ -523,19 +523,23 @@ fn claude_sh(h: &Host) -> String {
         s.push_str(&format!("[ $ok = 1 ] && {{\n{}\n}} || ok=0\n", up.join(" &&\n")));
     }
     s.push_str(&format!(
-        "if [ $ok = 1 ]; then\n{}{}\n[ $? = 127 ] && echo 'Claude Code 를 찾지 못했습니다. 설치했는지, Claudy 의 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.'\nelse echo '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.'\nfi\nexec \"${{SHELL:-/bin/sh}}\" -l\n",
+        "if [ $ok = 1 ]; then\n{}{}\n[ $? = 127 ] && echo 'Claude Code 가 없습니다. Claudy 의 「연결」에서 「설치」를 누르거나, 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.'\nelse echo '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.'\nfi\nexec \"${{SHELL:-/bin/sh}}\" -l\n",
         sh_path(bin),
         claude_flags(h)
     ));
     s
 }
 
-/// 위 스크립트를 어떤 로그인 셸에서도 그대로 전해지는 한 줄로. 로그인 셸로 돌려 사용자의 PATH 를 쓴다
 fn claude_sh_line(h: &Host) -> String {
+    login_sh(&claude_sh(h))
+}
+
+/// 스크립트를 어떤 로그인 셸에서도 그대로 전해지는 한 줄로. 로그인 셸로 돌려 사용자의 PATH 를 쓴다
+pub fn login_sh(script: &str) -> String {
     use base64::Engine;
     let outer = format!(
         "CLAUDY_RUN={}; export CLAUDY_RUN\ncase \"$SHELL\" in */bash|*/zsh) S=$SHELL;; *) S=/bin/sh;; esac\nexec \"$S\" -lc 'eval \"$CLAUDY_RUN\"'\n",
-        crate::proc::sh_quote(&claude_sh(h))
+        crate::proc::sh_quote(script)
     );
     format!("/bin/sh -c 'eval \"$(echo {} | base64 -d)\"'", base64::engine::general_purpose::STANDARD.encode(outer))
 }
@@ -552,7 +556,7 @@ fn claude_ps(h: &Host) -> String {
         s.push_str(&format!("if ($ok) {{\n{l}\nif (-not $?) {{ $ok = $false }}\n}}\n"));
     }
     s.push_str(&format!(
-        "if (-not $ok) {{ Write-Host '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.' }}\nelseif (-not (Get-Command {b} -ErrorAction SilentlyContinue)) {{ Write-Host 'Claude Code 를 찾지 못했습니다. 설치했는지, Claudy 의 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.' }}\nelse {{ & {b}{} }}\n",
+        "if (-not $ok) {{ Write-Host '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.' }}\nelseif (-not (Get-Command {b} -ErrorAction SilentlyContinue)) {{ Write-Host 'Claude Code 가 없습니다. Claudy 의 「연결」에서 「설치」를 누르거나, 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.' }}\nelse {{ & {b}{} }}\n",
         claude_flags(h),
         b = sq(bin)
     ));
@@ -1009,7 +1013,7 @@ mod tests {
         assert!(!o.contains("RUN [") && o.contains("열지 않았습니다"), "{o}");
         h.workdir = String::new();
         h.claude = "claudy-no-such-claude".into();
-        assert!(run(&h).contains("찾지 못했습니다"));
+        assert!(run(&h).contains("Claude Code 가 없습니다"));
         let _ = fs::remove_dir_all(&d);
     }
 

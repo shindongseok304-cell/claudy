@@ -86,7 +86,7 @@ pub struct Settings {
     /// 이 PC 로 들어오지 못하게 한 기기. 이 PC 에서 그 기기로 가는 것은 그대로 된다
     #[serde(default)]
     pub refused: std::collections::BTreeSet<String>,
-    /// 받을 때 내줄 서비스와 이 PC 의 포트(127.0.0.1 만)
+    /// 받을 때 허용할 서비스와 이 PC 의 포트(127.0.0.1 만)
     #[serde(default = "default_services")]
     pub services: BTreeMap<String, u16>,
     #[serde(default)]
@@ -183,7 +183,7 @@ impl Settings {
         computer_name()
     }
 
-    /// 내줄 서비스 중 이름이 올바른 것만
+    /// 허용할 서비스 중 이름이 올바른 것만
     pub fn offers(&self) -> Vec<String> {
         if !self.accept_incoming {
             return Vec::new();

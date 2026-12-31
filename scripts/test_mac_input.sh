@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mac 화면 내주기의 보기와 조작을 실제로 시험한다. 뷰어 → grc-host → CGEvent → 시험용 창.
+# Mac 화면 허용의 보기와 조작을 실제로 시험한다. 뷰어 → grc-host → CGEvent → 시험용 창.
 # 진짜 마우스와 키보드를 움직이므로 쓰고 버리는 실행기에서만 돌린다
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "쓰고 버리는 실행기에서만 돌립니다" >&2; exit 2; }

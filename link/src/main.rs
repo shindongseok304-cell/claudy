@@ -22,7 +22,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   alias <별명> <열쇠>…     별명을 붙인다. 열쇠는 기기 공개 키나 pc:컴퓨터 이름. 별명이 빈 글이면 지운다
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
   admit <기기> on|off       그 기기만 이 PC 로 들어오지 못하게 막거나 다시 허락
-  service <이름> <포트|off> 받을 때 내줄 서비스(shell, ssh, rdp, desk)
+  service <이름> <포트|off> 받을 때 허용할 서비스(shell, ssh, rdp, desk)
   dial <공개 키> [PC 이름]  승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다(ssh 의 ProxyCommand)
   prepare                  쓸 수 있는 로그인 서비스를 확인한다
   set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
@@ -62,7 +62,7 @@ fn print_status(st: &Status) {
     println!("이 PC: {} [{}]", st.name, st.fingerprint);
     println!("원격 접속 받기: {}", if st.accept_incoming { "켬" } else { "끔" });
     let svc: Vec<String> = st.services.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    println!("내줄 서비스: {}", svc.join(", "));
+    println!("허용할 서비스: {}", svc.join(", "));
     if st.devices.is_empty() {
         println!("다른 기기 없음");
     }

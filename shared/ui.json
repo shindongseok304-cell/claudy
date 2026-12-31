@@ -1,6 +1,6 @@
 {
  "menu": [
-  {"id": "modes", "name": "모드", "icon": "modes"},
+  {"id": "modes", "name": "연결", "icon": "modes"},
   {"id": "hosts", "name": "장치", "icon": "hosts"},
   {"id": "link", "name": "계정", "icon": "link"},
   {"id": "admin", "name": "권한", "icon": "admin"},
@@ -9,9 +9,9 @@
  ],
  "modes": [
   {"id": "terminal", "name": "터미널", "icon": "terminal"},
-  {"id": "terminal_claude", "name": "터미널 Claude", "icon": "claude"},
+  {"id": "terminal_claude", "name": "터미널 Claude", "under": "terminal", "icon": "claude"},
   {"id": "remote", "name": "원격", "icon": "pc"},
-  {"id": "remote_claude", "name": "원격 Claude", "icon": "split"},
+  {"id": "remote_claude", "name": "원격 Claude", "under": "remote", "icon": "split"},
   {"id": "files", "name": "파일전송", "icon": "folder"}
  ],
  "colors": {
@@ -19,7 +19,8 @@
   "dark": {"primary": "#8FB2F5", "onPrimary": "#0B2554", "background": "#1E1E1E", "card": "#2C2C2E", "high": "#2A2A2D", "highest": "#3A3A3D", "selected": "#2B3F66", "onSelected": "#DCE7FF", "text": "#E6E1E9", "muted": "#CAC4D0", "outline": "#938F99", "line": "#3A3A3C", "error": "#FFB4AB", "errorBox": "#93000A", "onErrorBox": "#FFDAD6", "danger": "#E5342B"}
  },
  "text": {
-  "alias": "별명",
+  "pick": "고르기", "install": "설치", "installing": "설치 중…", "noClaude": "Claude Code가 없음",
+  "synced": "동기화 리스트", "unsynced": "비동기화 리스트", "needLogin": "로그인이 필요함", "alias": "별명",
   "rename": "바꾸기",
   "device": "장치",
   "kind": "종류",

@@ -90,6 +90,13 @@ fn ssh_base(h: &Host, accept_new: bool) -> Vec<String> {
     a
 }
 
+/// 원격 명령 하나를 묻지 않고 실행한다
+pub fn ssh_cmd(h: &Host, line: String) -> Cmd {
+    let mut args = ssh_base(h, h.accept_new_host_key);
+    args.push(line);
+    Cmd { program: "ssh".into(), args }
+}
+
 /// 「호스트 키 등록」: 처음 보는 서버의 키를 known_hosts 에 등록하고 exit 한다.
 pub fn hostkey_cmd(h: &Host) -> Cmd {
     let mut args = ssh_base(h, true);

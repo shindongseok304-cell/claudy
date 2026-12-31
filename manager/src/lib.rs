@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod api;
 pub mod bundle;
+pub mod claude;
 #[cfg(windows)]
 pub mod deskrun;
 #[cfg(windows)]
@@ -16,6 +17,7 @@ pub mod link;
 pub mod logs;
 pub mod model;
 pub mod paths;
+pub mod phone;
 pub mod proc;
 pub mod remote;
 pub mod routes;

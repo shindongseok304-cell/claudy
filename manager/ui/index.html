@@ -334,7 +334,10 @@ aside{background:var(--win);padding:12px}
 .tpv .tprev{border-radius:0;box-shadow:none;margin:-4px 0 0}
 .hdr h1 + .hq{margin-left:auto}.thead span{white-space:nowrap}
 @media (max-width:760px){.thead,.trow{grid-template-columns:44px 84px minmax(0,1fr) 44px}.thead .dur,.trow .dur{display:none}}
+.phw{display:flex;flex-direction:column;align-items:center;gap:12px;height:calc(100vh - 100px)}.phs{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:6px}.phs img{flex:1;min-height:0;max-width:100%;object-fit:contain;border-radius:12px;touch-action:none;cursor:pointer;user-select:none;-webkit-user-select:none}.phs img[hidden]{display:none}.phk{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}.phk .in{width:180px}
+.ln.sub{margin-left:40px;width:calc(100% - 40px)}.ln.off>.li,.ln.off>.lt{opacity:.45}.fold{display:flex;padding:8px;margin:-8px;border-radius:50%;color:var(--sub)}.fold:hover{background:var(--hover)}.fold svg{transform:rotate(90deg)}.fold.on svg{transform:rotate(-90deg)}
 .ln small .dot{margin-right:6px;vertical-align:1px}.ln[tabindex]{cursor:default}.ln .btn{flex:none}
+.h3l{font-size:15px;font-weight:600;margin:8px 4px 10px}.h3l~.h3l{margin-top:26px}
 #askn{background:var(--search);border-radius:8px;padding:0 12px;height:38px}
 </style>
 <script src="ui.js"></script>
@@ -406,7 +409,7 @@ window.__demo=(function(){
     return e;
   }
   const cmds={
-    'hosts.list':()=>({hosts:clone(D.hosts),error:D.error||null,notes:[],security:{list:(D.deny||D.defDeny).slice(),custom:!!D.deny}}),
+    'hosts.list':()=>({hosts:clone(D.hosts),phones:clone(D.phones||(D.phones=[{public:'CCC',name:'Z Flip7'}])),error:D.error||null,notes:[],security:{list:(D.deny||D.defDeny).slice(),custom:!!D.deny}}),
     'hosts.save':a=>{
       const i=a.original?D.hosts.findIndex(h=>h.name===a.original):-1;
       const h=i>=0?Object.assign({},D.hosts[i],a.host):Object.assign({name:'',kind:'ssh',shell:'',claude:'',workdir:'',host:'',port:'22',user:'',identity_file:'',accept_new_host_key:false,claude_permissions:''},a.host);
@@ -415,6 +418,8 @@ window.__demo=(function(){
       h.name=h.name.trim();if(i>=0)D.hosts[i]=h;else D.hosts.push(h);
       return {saved:true,name:h.name,hosts:clone(D.hosts)};
     },
+    'hosts.alias':a=>{if(a.public)D.phones.find(p=>p.public===a.public).name=a.alias;else{const h=D.hosts.find(h=>h.name===a.name);h.alias=a.alias===h.name?'':a.alias}return {hosts:clone(D.hosts),phones:clone(D.phones)}},
+    'hosts.unphone':a=>{D.phones=D.phones.filter(p=>p.public!==a.public);return clone(D.phones)},
     'hosts.delete':a=>{
       if(D.hosts.length<=1)return {saved:false,message:'PC는 최소 한 개가 있어야 합니다.'};
       D.hosts=D.hosts.filter(h=>h.name!==a.name);return {saved:true,hosts:clone(D.hosts)};
@@ -464,8 +469,8 @@ window.__demo=(function(){
     'link.prepare':()=>({google:!q.includes('nologin'),naver:!q.includes('nologin'),error:''}),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
     'terminal.get':()=>clone(D.term),
-    'terminal.open':()=>({ok:true}),
-    'remote.status':()=>clone(D.rem),'remote.open':a=>{if(a.name==='pi')throw new Error('「pi」 에서 화면 내주기가 꺼져 있습니다. 그 PC 의 Claudy 「권한」 화면에서 켜세요');return clone(D.rem)},
+    'terminal.open':()=>({ok:true}),'phone.shot':()=>{const c=document.createElement('canvas');c.width=540;c.height=1260;const g=c.getContext('2d');g.fillStyle='#2b5';g.fillRect(0,0,540,1260);g.fillStyle='#fff';g.font='40px sans-serif';g.fillText(new Date().toLocaleTimeString(),120,300);return {width:1080,height:2520,image:c.toDataURL('image/jpeg').split(',')[1]}},'phone.act':a=>{(window.PHA=window.PHA||[]).push(a.q);return {ok:true}},'phone.close':()=>null,'phone.send':()=>({saved:'Download/사진.jpg'}),'claude.check':a=>({has:!!(D.cl||{})[a.name]||a.name!=='pi'}),'claude.install':async a=>{await new Promise(r=>setTimeout(r,1500));(D.cl=D.cl||{})[a.name]=1;return {has:true}},
+    'remote.status':()=>clone(D.rem),'remote.open':a=>{if(a.name==='pi')throw new Error('「pi」 에서 화면 허용이 꺼져 있습니다. 그 PC 의 Claudy 「권한」 화면에서 켜세요');return clone(D.rem)},
     'remote.set':a=>{const r=D.rem;if(a.password){if(a.password.length<10)throw new Error('비밀번호는 10자 이상이어야 합니다');r.password=true}if(a.on&&!r.password)throw new Error('먼저 10자 이상의 비밀번호를 정하세요');if('on' in a)r.on=r.running=a.on;if('viewOnly' in a)r.viewOnly=a.viewOnly;return clone(r)},'terminal.bg':()=>({name:'demo.png'}),'terminal.fetch':()=>clone(D.term),
     'terminal.set':a=>{['default','hosts','custom','font','size','hostOpts'].forEach(k=>{if(a[k]!==undefined)D.term[k]=clone(a[k])});return clone(D.term)},
     'isolation.close_all':()=>({closed:1}),
@@ -547,7 +552,7 @@ const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 const isMobile=d=>(d.offers||[]).some(o=>o==='phone'||o==='mobile');
 const CATS=UI.menu.map(m=>[m.id,m.name,m.icon]);
 const PARENT={share:'admin',security:'admin',claude:'hosts',ssh:'hosts',jobs:'logs',terminal:'behavior',update:'behavior',net:'behavior',tunnel:'behavior',auto:'behavior'};
-const TITLES={share:MAC?'이 Mac 화면 내주기':'이 PC 화면 내주기',claude:'Claude Code',ssh:'SSH 키',security:'차단 명령',jobs:'백그라운드 작업',terminal:'터미널',update:'업데이트',net:T_('connect'),tunnel:'역방향 터널',auto:'자동화'};CATS.forEach(c=>{TITLES[c[0]]=c[1]});
+const TITLES={share:MAC?'이 Mac 화면 허용':'이 PC 화면 허용',claude:'Claude Code',ssh:'SSH 키',security:'차단 명령',jobs:'백그라운드 작업',terminal:'터미널',update:'업데이트',net:'중개 서버',tunnel:'역방향 터널',auto:'자동화'};CATS.forEach(c=>{TITLES[c[0]]=c[1]});
 const topOf=t=>PARENT[t]||t;
 
 const S={
@@ -561,6 +566,7 @@ const S={
  logs:{date:today(),span:'month',R:{},peek:null,q:'',sid:'',rows:[],exists:false,total:0,truncated:false,sel:0,tok:0},
  jobs:{rows:[],sel:null,log:''},
  confirm:null, hostMsg:'',
+ mOpen:{}, cl:{},              /* 「연결」에서 펼친 항목, 장치마다 Claude Code 가 있는지 */
 };
 function parseDay(s){const m=s.split('-');return new Date(+m[0],m[1]-1,+m[2])}
 function today(){const d=new Date();return new Date(d.getFullYear(),d.getMonth(),d.getDate())}
@@ -601,33 +607,39 @@ const SHELLS={powershell:'PowerShell',cmd:'cmd',sh:'sh',zsh:'zsh',bash:'bash'};
 function shellOf(h){return h.shell||(MAC?'zsh':LINUX?'bash':'powershell')}
 function target(h){return h.kind==='local'?'이 PC · '+(SHELLS[shellOf(h)]||h.shell):(h.user||'사용자')+'@'+(h.host||'PC')+':'+(h.port||'22')}
 /* ── 별명과 같은 PC ── 접속해 알아낸 컴퓨터 이름이 같으면 같은 PC 다. 목록에는 마지막에 쓴 길 하나만 보인다 */
-const lkDev=p=>((S.lk||{}).devices||[]).find(d=>d.public===p);
+const lkDev=p=>((S.lk||{}).devices||[]).find(d=>d.public===p)||(selfDev()||{}).public===p&&selfDev()||undefined;
+/* 계정의 목록은 다른 장치만 알려 준다. 이 PC 도 같은 모양으로 보인다 */
+function selfDev(){const L=S.lk||{},h=S.hosts.find(x=>x.kind==='local'),m=h&&((S.mach||{})[h.name]||{}).machine;return L.enabled&&L.public?{public:L.public,name:L.name||'이 PC',own:m||L.name,me:true,online:/^연결됨/.test(L.state||''),trusted:true,offers:[]}:null}
 function machineOf(h){const m=(S.mach||{})[h.name];if(m&&m.machine)return m.machine.toLowerCase();
   if(h.link_via){const v=(((lkDev(h.link)||{}).pc||{}).pcs||[]).find(p=>p.name===h.link_via);return v&&v.machine?v.machine.toLowerCase():''}
   const d=h.link&&!h.link_via&&lkDev(h.link);return d?(d.own||d.name).trim().toLowerCase():''}
+/* 비동기화 리스트의 별명은 이 PC 에만, 동기화 리스트의 별명은 계정에 둔다 */
 function sameAs(h){const m=machineOf(h);return m?S.hosts.filter(x=>x!==h&&machineOf(x)===m):[]}
 function aliasKeys(h){const k=[];[h].concat(sameAs(h)).forEach(x=>{if(x.link&&!x.link_via)k.push(x.link);if(x.kind==='local'&&(S.lk||{}).public)k.push(S.lk.public);
   /* 로그인하지 않는 서버는 등록한 이름을 열쇠로 쓴다. 다른 기기에서 거쳐 갈 때도 같은 이름이다 */
   if(x.kind==='ssh'&&(!x.link||x.link_via))k.push('pc:'+(x.link_via||x.name).trim().toLowerCase())});const m=machineOf(h);if(m)k.push('pc:'+m);return [...new Set(k)]}
 function aliasOf(h){const A=(S.lk||{}).aliases||{};for(const k of aliasKeys(h))if(A[k])return A[k];return ''}
-function label(h){return aliasOf(h)||(h.kind==='local'&&h.name==='this-pc'&&(S.lk||{}).name)||h.name}
-function hostRows(){const used=h=>((S.mach||{})[h.name]||{}).used||0;
-  return S.hosts.filter(h=>!sameAs(h).some(o=>h.kind==='local'?false:o.kind==='local'||used(o)>used(h)||(used(o)===used(h)&&S.hosts.indexOf(o)<S.hosts.indexOf(h))))}
+function label(h){return h.alias||(h.synced?aliasOf(h):'')||(h.kind==='local'&&h.name==='this-pc'&&(S.lk||{}).name)||h.name}
+/* 컴퓨터 이름(별명) */
+function fullName(h){const m=((S.mach||{})[h.name]||{}).machine,d=h.link&&!h.link_via&&lkDev(h.link),b=m||(d&&(d.own||d.name))||h.name,a=label(h);return a.toLowerCase()===b.toLowerCase()?b:b+'('+a+')'}
+function hostRows(list){list=list||S.hosts;const used=h=>((S.mach||{})[h.name]||{}).used||0;
+  return list.filter(h=>!sameAs(h).filter(o=>list.includes(o)).some(o=>h.kind==='local'?false:o.kind==='local'||used(o)>used(h)||(used(o)===used(h)&&S.hosts.indexOf(o)<S.hosts.indexOf(h))))}
+async function setName(h,v){if(h.synced)await saveAlias(aliasKeys(h),v===h.name?'':v);else{const r=await call('hosts.alias',{name:h.name,alias:v});S.hosts=r.hosts}}
 async function saveAlias(keys,name){S.lk=await call('link.alias',{keys:keys,name:name.trim()})}
 /* 처음 접속한 PC 면 별명을 한 번 묻는다 */
 async function meet(name){
   try{S.mach=await call('machines.meet',{name:name});if(!S.lk)S.lk=await call('link.status')}catch(e){return}
   const h=hostByName(name),m=(S.mach||{})[name];render(true);
-  if(!h||!m||!m.machine||m.named||aliasOf(h)||sameAs(h).some(o=>((S.mach||{})[o.name]||{}).named))return;
-  const v=await askName('처음 접속한 PC입니다. 이 이름으로 목록에 등록하고, 같은 계정의 다른 기기에도 보입니다.',h.name);
-  try{if(v)await saveAlias(aliasKeys(h),v);S.mach=await call('machines.named',{names:[h].concat(sameAs(h)).map(x=>x.name)})}catch(e){}
+  if(!h||!m||!m.machine||m.named||h.alias||h.synced&&aliasOf(h)||sameAs(h).some(o=>((S.mach||{})[o.name]||{}).named))return;
+  const v=await askName('처음 접속한 PC입니다. 이 이름으로 목록에 등록합니다.'+(h.synced?' 같은 계정의 다른 기기에도 보입니다.':''),h.name);
+  try{if(v)await setName(h,v);S.mach=await call('machines.named',{names:[h].concat(sameAs(h)).map(x=>x.name)})}catch(e){}
   render(true);
 }
 function hostByName(n){return S.hosts.find(h=>h.name===n)}
 function selHost(sshOnly){
   const list=sshOnly?S.hosts.filter(h=>h.kind==='ssh'):S.hosts;
   let h=list.find(x=>x.name===S.sel);
-  if(!h)h=list[0];
+  if(!h)h=list.find(x=>x.kind==='local')||list[0];
   return {h:h,list:list};
 }
 function hostPicker(list,cur){
@@ -644,17 +656,16 @@ const PAGES={
   if(S.F)return hostDetail();
   if(S.D)return devDetail();
   if(S.error)return grp('등록된 PC',card(emptyBox('hosts.toml 을 읽지 못했습니다')+'<div class="rowerr show" style="padding-bottom:16px;text-align:center">'+esc(S.error)+'</div>'));
-  const L=S.lk||{},pc=[],mo=[],sv=[],used=new Set();
-  hostRows().forEach(h=>{
-    const d=devOf(h),i='data-i="'+S.hosts.indexOf(h)+'"',at='data-a="host" '+i,rn=aliasKeys(h).length?i:'';if(d)used.add(d.public);
-    if(h.kind==='local')pc.unshift(devLine('pc',label(h),T_('on')+' · '+T_('me'),true,at,rn));
-    else if(d)pc.push(devLine('pc',label(h),devState(d),d.online&&d.trusted,at,rn));
-    else sv.push(devLine('server',label(h),srvState(h),srvOn(h),at,rn));
-  });
-  (L.devices||[]).filter(d=>!used.has(d.public)).forEach(d=>(isMobile(d)?mo:pc).push(devLine(isMobile(d)?'phone':'pc',d.name,devState(d),d.online&&d.trusted,'data-a="dev" data-k="'+esc(d.public)+'"','data-k="'+esc(d.public)+'"')));
-  const g=(t,l)=>l.length?'<div class="h4">'+t+' '+l.length+'</div><div class="cols">'+l.join('')+'</div>':'';
-  HELP.push(['장치','Claudy를 설치하고 같은 계정으로 로그인한 PC와 휴대폰은 승인 없이 저절로 올라옵니다. 구글과 네이버는 서로 다른 계정으로 봅니다.'],['직접 추가한 서버','Claudy가 없는 서버를 SSH 주소로 등록한 것입니다.']);
-  return g(T_('pc'),pc)+g(T_('mobile'),mo)+g('직접 추가한 서버',sv)+tx('서버 직접 추가…','addhost')+(S.lk&&!L.enabled?tx('로그인하고 내 장치 보기','tab','data-t="link"'):'')+S.notes.map(n=>'<div class="msg">'+esc(n)+'</div>').join('');
+  const L=S.lk||{},at=h=>'data-a="host" data-i="'+S.hosts.indexOf(h)+'"',rn=h=>'data-i="'+S.hosts.indexOf(h)+'"',me=selfDev();
+  const g=(t,l)=>l.length?'<div class="cols">'+l.join('')+'</div>':'',big=(t,n)=>'<div class="h3l">'+t+(n?' '+n:'')+'</div>';
+  const dl=d=>devLine(isMobile(d)?'phone':'pc',d.name,devState(d)+(d.me?' · '+T_('me'):''),d.online&&d.trusted,'data-a="dev" data-k="'+esc(d.public)+'"','data-k="'+esc(d.public)+'"');
+  const hl=h=>{const d=devOf(h);return h.kind==='local'?devLine('pc',label(h),T_('on')+' · '+T_('me'),true,at(h),rn(h)):
+    d?devLine('pc',label(h),devState(d),d.online&&d.trusted,at(h),rn(h)):devLine(h.link&&!h.link_via?'pc':'server',label(h),srvState(h),srvOn(h),at(h),rn(h))};
+  /* 동기화: 로그인한 계정이 알려 주는 장치. 비동기화: 이 PC 에만 등록한 연결 대상 */
+  const dev=(me?[me]:[]).concat(L.enabled?L.devices||[]:[]),sy=dev.filter(d=>!isMobile(d)).concat(dev.filter(isMobile)).map(dl).concat(L.enabled?hostRows(S.hosts.filter(h=>h.synced&&h.link_via)).map(hl):[]);
+  const un=hostRows(S.hosts.filter(h=>!h.synced)).sort((a,b)=>(b.kind==='local')-(a.kind==='local')).map(hl).concat((S.phones||[]).map(p=>{const d=lkDev(p.public);return devLine('phone',p.name,phoneState(p),!!d&&d.online&&d.trusted,'data-a="dev" data-k="*'+esc(p.public)+'"','data-ph="'+esc(p.public)+'"')}));
+  HELP.push([T_('synced'),'구글이나 네이버로 로그인하면 같은 계정의 장치가 저절로 올라옵니다. 별명도 같은 계정의 모든 기기에 함께 보입니다. 구글과 네이버는 서로 다른 계정으로 봅니다.'],[T_('unsynced'),'로그인하지 않고 연결할 곳을 직접 등록해 둡니다. 목록과 별명은 '+(MAC?'이 Mac':'이 PC')+'에만 저장하고 다른 기기와 나누지 않습니다. 「로그인이 필요함」이라고 나오는 것은 계정으로 연결하던 장치입니다.']);
+  return big(T_('synced'),sy.length)+(sy.length?g('',sy):S.lk?tx('로그인하고 내 장치 보기','tab','data-t="link"'):'<div class="note">확인 중…</div>')+big(T_('unsynced'),un.length)+g('',un)+tx('연결할 곳 추가…','addhost')+S.notes.map(n=>'<div class="msg">'+esc(n)+'</div>').join('');
  },
  claude(){
   const s=selHost(false),h=s.h;
@@ -711,7 +722,7 @@ const PAGES={
  link(){return linkPage()},
  admin(){return adminPage()},
  update(){return updPage()},
- modes(){return S.mv==='files'?filesPage():modesPage()},
+ modes(){return S.mv==='files'?filesPage():S.mv==='phone'?phonePage():modesPage()},
  net(){return netPage()},
  tunnel(){return tunnelCard()},
  auto(){return autoCard()},
@@ -725,7 +736,7 @@ const PAGES={
     grp('업데이트',card(goRow('버전',U&&U.newer?'새 버전 '+esc(U.latest):esc(S.info.version||''),'data-a="tab" data-t="update"')+row('자동 업데이트',Q('쓰지 않는 동안 새 버전을 설치합니다.'),tg('autoUpdate',U?U.auto:S.beh.autoUpdate!==false))))+
     grp(MAC?'이 Mac':'이 PC',card(row('잠수함 모드',Q(MAC?'Dock과 앱 전환기에서 숨기고 메뉴 막대 아이콘만 남깁니다.':'작업 표시줄에서 숨기고 알림 영역 아이콘만 남깁니다.'),tg('stealth',S.beh.stealth))+
       row('로그인 시 실행',Q((MAC?'메뉴 막대':'알림 영역')+'에서 조용히 시작합니다. 창을 닫아도 남아 있고, 종료는 그 아이콘에서 합니다.'),tg('autostart',S.beh.autostart))+
-      goRow(T_('connect'),'중개 서버와 포트','data-a="tab" data-t="net"')+goRow('역방향 터널',S.beh.tunnel?'켜짐':'꺼짐','data-a="tab" data-t="tunnel"')+
+      goRow(TITLES.net,'','data-a="tab" data-t="net"')+goRow('역방향 터널',S.beh.tunnel?'켜짐':'꺼짐','data-a="tab" data-t="tunnel"')+
       (S.auto&&S.auto.windows?goRow('자동화',S.auto.hwpGuard?'켜짐':'꺼짐','data-a="tab" data-t="auto"'):'')))+
     (S.info.dataDir?'<div class="note mono" style="padding-left:0" title="자료 폴더">'+esc(S.info.dataDir)+'</div>':'')+'</div></div>';
  }
@@ -733,7 +744,7 @@ const PAGES={
 /* ── 계정·기기 ─────────────────────────────────────────────────
    구글·네이버로 로그인하면 같은 계정의 기기끼리 승인 없이 서로 이어진다. 다른 계정의 기기는 보이지도 않는다.
    사용자가 끊은 기기와 「원격 접속 받기」를 끈 PC 에는 들어오지 못한다. */
-async function loadLink(){try{S.lk=await call('link.status');S.lkErr=''}catch(e){S.lkErr=String(e.message||e)}if(!typing()&&(S.tab==='link'||S.tab==='net'||S.tab==='admin'||S.tab==='hosts'&&(S.F||S.D)))render(true)}
+async function loadLink(){try{S.lk=await call('link.status');S.lkErr=''}catch(e){S.lkErr=String(e.message||e)}if(!typing()&&(S.tab==='link'||S.tab==='net'||S.tab==='admin'||S.tab==='modes'&&S.mv==='main'||S.tab==='hosts'&&(S.F||S.D)))render(true)}
 /* 적고 있는 칸이 있으면 화면을 다시 그리지 않는다 */
 function typing(){const e=document.activeElement;return !!$('#ask')||!!e&&/INPUT|TEXTAREA|SELECT/.test(e.tagName)&&e.type!=='range'}
 function lkBtn(cls,label,k,x){return '<button class="btn '+cls+'" data-a="lk" data-k="'+k+'" '+(x||'')+'>'+label+'</button>'}
@@ -759,16 +770,17 @@ function linkPage(){
 function devOf(h){return [h].concat(sameAs(h)).filter(x=>x.link&&!x.link_via).map(x=>lkDev(x.link)).find(Boolean)}
 /* 로그인하지 않는 서버는 접속해 보아야 켜져 있는지 안다. 장치 화면을 볼 때만, 5분에 한 번 확인한다 */
 let probing=false;
-function srvOn(h){const d=h.link_via&&lkDev(h.link);if(d&&!(d.online&&d.trusted))return false;return (S.on||{})[h.name]}
-function srvState(h){const d=h.link_via&&lkDev(h.link),on=srvOn(h),hub=d&&d.name;
+function srvOn(h){if(h.link&&!lkDev(h.link))return false;const d=h.link_via&&lkDev(h.link);if(d&&!(d.online&&d.trusted))return false;return (S.on||{})[h.name]}
+function srvState(h){if(h.link&&!lkDev(h.link))return (S.lk||{}).enabled?'계정에 없는 장치':T_('needLogin');
+  const d=h.link_via&&lkDev(h.link),on=srvOn(h),hub=d&&d.name;
   return (d&&!(d.online&&d.trusted)?'거쳐 가는 '+esc(hub)+'에 연결되지 않음':on==null?'확인 중…':on?T_('on'):'응답 없음')+(hub&&on!==false?' · '+esc(hub)+' '+T_('via'):'')}
 async function probe(){
   if(probing||!S.lk||Date.now()-(S.onAt||0)<300000)return;
-  const l=hostRows().filter(h=>h.kind==='ssh'&&!devOf(h)&&!(h.link_via&&!((lkDev(h.link)||{}).online))).map(h=>h.name);if(!l.length)return;
+  const l=hostRows().filter(h=>h.kind==='ssh'&&!devOf(h)&&!(h.link&&!((lkDev(h.link)||{}).online))).map(h=>h.name);if(!l.length)return;
   probing=true;try{const r=await call('hosts.probe',{names:l});S.on=Object.assign({},S.on,r.on);S.mach=r.machines;S.onAt=Date.now();if(S.tab==='hosts'&&!typing())render(true)}catch(e){S.onAt=Date.now()}
   probing=false;
 }
-function devState(d){return !d.trusted?T_('cut'):d.online?T_('on'):T_('off')}
+function devState(d){return d.me?(d.online?T_('on'):'계정에 연결되지 않음'):!d.trusted?T_('cut'):d.online?T_('on'):T_('off')}
 function devFacts(d,h){const m=(h&&(S.mach||{})[h.name]||{}).machine,L=S.lk||{};
   return grp(T_('device'),card(kv(T_('kind'),d&&isMobile(d)?T_('mobile'):T_('pc'))+kv(T_('state'),d?devState(d):T_('on'))+kv(T_('ownName'),d?d.own||d.name:m||L.name||'이 PC')+(d&&d.code?kv(T_('code'),d.code):'')))}
 function devAccess(d){const L=S.lk||{};if(!d.trusted)return '';
@@ -778,17 +790,20 @@ function devEnd(d){const x='data-k="'+(d.trusted?'remove':'approve')+'" data-p="
   return (S.lkErr?'<div class="msg">'+esc(S.lkErr)+'</div>':'')+(S.lkMsg?'<div class="msg okc">'+esc(S.lkMsg)+'</div>':'')+
     (d.trusted?tx(T_('cutDo'),'lk',x,true):btn('pri',T_('relink'),'lk',x))+tx('계정에서 등록 해제','lk','data-k="forget" data-p="'+esc(d.public)+'"',true)}
 function aliasRow(name,attr){return grp('',card(row(T_('alias'),'','<span class="val">'+esc(name)+'</span>'+tx(T_('rename'),'rename',attr))))}
+/* 비동기화 리스트의 휴대폰 */
+function phoneDetail(p){const d=lkDev(p.public);
+  return '<div class="two"><div>'+aliasRow(p.name,'data-ph="'+esc(p.public)+'"')+grp(T_('device'),card(kv(T_('kind'),T_('mobile'))+kv(T_('state'),phoneState(p))+(d&&d.own?kv(T_('ownName'),d.own):'')))+'</div><div>'+tx(T_('unsynced')+'에서 빼기','unphone','data-ph="'+esc(p.public)+'"',true)+'</div></div>'}
+function phoneState(p){const d=lkDev(p.public);return d?devState(d):(S.lk||{}).enabled?'계정에 없는 장치':T_('needLogin')}
 function devDetail(){
-  const d=lkDev(S.D);if(!d)return grp('',card(emptyBox('이 장치가 계정에 없습니다')));
-  return '<div class="two"><div>'+aliasRow(d.name,'data-k="'+esc(d.public)+'"')+devFacts(d)+'</div><div>'+devAccess(d)+
-    (d.trusted&&!isMobile(d)?grp('',card(row('서버로 추가',Q('이 PC의 Claudy가 이전 판이면 사용자 이름을 적어 SSH로 등록합니다.'),'<input class="in" id="lkuser" style="width:110px" placeholder="사용자 이름" spellcheck="false" autocomplete="off">'+lkBtn('sec','Windows','addhost','data-p="'+esc(d.public)+'" data-w="1"')+lkBtn('sec','Mac·Linux','addhost','data-p="'+esc(d.public)+'"')))):'')+devEnd(d)+'</div></div>';
+  const ph=S.D[0]==='*'&&(S.phones||[]).find(p=>p.public===S.D.slice(1));if(ph)return phoneDetail(ph);
+  const d=lkDev(S.D),hh=d&&S.hosts.find(h=>d.me?h.kind==='local':h.link===d.public&&!h.link_via),set=hh?grp('',card(goRow(T_('connect'),'','data-a="host" data-i="'+S.hosts.indexOf(hh)+'"'))):'';
+  if(d&&d.me)return '<div class="two"><div>'+aliasRow(d.name,'data-k="'+esc(d.public)+'"')+devFacts(d)+'</div><div>'+set+tx(T_('logout')+'…','tab','data-t="link"')+'</div></div>';
+  if(!d)return grp('',card(emptyBox('이 장치가 계정에 없습니다')));
+  return '<div class="two"><div>'+aliasRow(d.name,'data-k="'+esc(d.public)+'"')+devFacts(d)+'</div><div>'+devAccess(d)+set+
+    (d.trusted&&!isMobile(d)&&!hh?grp('',card(row('서버로 추가',Q('이 PC의 Claudy가 이전 판이면 사용자 이름을 적어 SSH로 등록합니다.'),'<input class="in" id="lkuser" style="width:110px" placeholder="사용자 이름" spellcheck="false" autocomplete="off">'+lkBtn('sec','Windows','addhost','data-p="'+esc(d.public)+'" data-w="1"')+lkBtn('sec','Mac·Linux','addhost','data-p="'+esc(d.public)+'"')))):'')+devEnd(d)+'</div></div>';
 }
 function netPage(){
   const L=S.lk||{};let h=S.lkErr?'<div class="msg" style="margin-bottom:12px">'+esc(S.lkErr)+'</div>':'';
-  h+=grp('이 PC',card(
-     row(esc(L.name||'이 PC'),'기기 지문 '+esc(L.fingerprint||''),'')+
-     row('내줄 SSH 포트',Q('이 PC의 SSH 서버 포트입니다. 보통 22입니다.'),'<input class="in" id="lkssh" style="width:80px" value="'+esc(String((L.services||{}).ssh||22))+'" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','svc'))+(MAC||LINUX?'':row('원격 데스크톱 내주기',Q('같은 계정의 기기에 내줍니다. Windows 설정에서 원격 데스크톱도 켜야 합니다.'),'<button class="tg'+((L.services||{}).rdp?' on':'')+'" data-a="lk" data-k="rdpsvc" role="switch" aria-checked="'+!!(L.services||{}).rdp+'"></button>'))+row('GRC 화면 내주기',Q('GRC PC를 --bind 127.0.0.1 --port 47801로 켜 두어야 합니다.'),'<button class="tg'+((L.services||{}).desk?' on':'')+'" data-a="lk" data-k="desksvc" role="switch" aria-checked="'+!!(L.services||{}).desk+'"></button>')),
-     Q(''));
   h+=grp('중개 서버',card(
      row('중개 서버',Q('기기끼리 서로를 찾는 곳입니다. 주고받는 내용은 보지 못합니다.'),'<input class="in" id="lkrelay" style="width:260px;font-family:var(--mono);font-size:12px" value="'+esc(L.relay||'')+'" placeholder="wss://…" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','relay'))+
      row('로그인 앱 직접 등록',Q('보통은 쓸 일이 없습니다. 직접 만든 구글·네이버 로그인 앱을 쓸 때만 켭니다.'),'<button class="tg'+(S.lkOwn?' on':'')+'" data-a="lk" data-k="own" role="switch" aria-checked="'+!!S.lkOwn+'"></button>')+
@@ -808,7 +823,6 @@ async function linkAct(el){
     else if(k==='svc')S.lk=await call('link.service',{name:'ssh',port:$('#lkssh').value.trim()});
     else if(k==='shellsvc'){const on=(L.services||{}).shell!=null;if(!on&&!await sure('암호 없이 열까요?','같은 계정의 기기가 암호 없이 이 PC의 터미널과 파일을 쓸 수 있습니다.','켜기'))return;S.lk=await call('link.service',{name:'shell',port:on?'off':'0'})}
     else if(k==='rdpsvc')S.lk=await call('link.service',{name:'rdp',port:(L.services||{}).rdp?'off':'3389'});
-    else if(k==='desksvc')S.lk=await call('link.service',{name:'desk',port:(L.services||{}).desk?'off':'47801'});
     else if(k==='rdp'&&d)await call('link.rdp',{public:d.public});
     else if(k==='approve'&&d)S.lk=await call('link.approve',{key:d.public});
     else if(k==='remove'&&d){if(!await sure('연결을 끊을까요?',(MAC?'이 Mac':'이 PC')+'과 '+esc(d.name)+'이 서로 접속하지 못합니다. 「다시 연결」을 누르면 다시 이어집니다.','끊기',true))return;S.lk=await call('link.remove',{key:d.public})}
@@ -844,15 +858,55 @@ function adminPage(){
   const acc=goRow('장치별 접속 허락',!L.accept_incoming?'꺼짐':d.length?d.length+'대 중 '+yes+'대':'장치 없음','data-a="tab" data-t="hosts"')+
     row('원격 접속 받기',Q('같은 계정으로 로그인한 기기만 들어옵니다. 기기끼리 종단간 암호화합니다.'),sw('accept',L.accept_incoming))+
     row('암호 없이 터미널과 파일 열기',Q('같은 계정의 기기가 '+me+'의 사용자 이름과 암호 없이 지금 로그인한 사용자로 터미널과 파일을 씁니다.'),sw('shellsvc',(L.services||{}).shell!=null))+
+    (MAC||LINUX?'':row('Windows 원격 데스크톱(RDP) 허용',Q('Windows에 들어 있는 원격 데스크톱을 같은 계정의 기기가 쓰게 합니다. Windows 계정으로 로그인하며, 접속하는 동안 이 PC의 화면은 잠깁니다. Windows 설정에서 원격 데스크톱도 켜야 합니다.'),sw('rdpsvc',(L.services||{}).rdp)))+
+    row('SSH 포트',Q(me+'의 SSH 서버 포트입니다. 보통 22입니다. SSH 서버를 켜지 않았으면 쓰이지 않습니다.'),'<input class="in" id="lkssh" style="width:80px" value="'+esc(String((L.services||{}).ssh||22))+'" spellcheck="false" autocomplete="off"> '+lkBtn('sec','저장','svc'))+
     goRow(TITLES.share,!R?'':R.blocked?'쓸 수 없음':R.running&&R.session?'보고 있음':R.on?'켜짐':'꺼짐','data-a="tab" data-t="share"');
   if(MAC)HELP.push(['켜기','시스템 설정이 열리면 목록에서 켭니다. 「Claude용」은 Claude 또는 claudy, 「원격 접속용」은 Claudy로 나옵니다.']);
+  HELP.push([TITLES.share,'Claudy의 「원격」으로 '+me+'의 화면을 보고 조작하게 합니다. 여기서 정한 비밀번호가 있어야 합니다.']);
   HELP.push(['계속 나오는 창',(MAC?'Mac 암호와 지문, macOS 권한 창':LINUX?'sudo 암호':'사용자 계정 컨트롤(UAC) 창')+', Claude 앱의 확인 카드는 이 모드로 없어지지 않습니다. 차단 명령도 계속 막습니다.']);
   return '<div class="two"><div>'+grp('PC 권한',card(rows))+(ask?'<div style="margin:-8px 0 12px">'+tx('Claude 다시 켜고 확인','admClaude')+'</div>':'')+(S.admErr?'<div class="msg">'+esc(S.admErr)+'</div>':'')+'</div><div>'+
-    grp(T_('access'),card(acc))+(S.lkErr?'<div class="msg">'+esc(S.lkErr)+'</div>':'')+(A&&A.log.length?grp('바꾼 기록',card('<div class="logbox">'+esc(A.log.slice().reverse().join('\n'))+'</div>')):'')+'</div></div>';
+    grp(T_('access'),card(acc))+grp(me,card(kv(T_('device'),L.name||me)+(L.fingerprint?kv('기기 지문',L.fingerprint):'')))+(S.lkErr?'<div class="msg">'+esc(S.lkErr)+'</div>':'')+(A&&A.log.length?grp('바꾼 기록',card('<div class="logbox">'+esc(A.log.slice().reverse().join('\n'))+'</div>')):'')+'</div></div>';
 }
 /* ── 모드 ─────────────────────────────────────────────────────
    PC 하나를 고르고 어떻게 쓸지 고른다. 접속 정보는 모두 PC 등록 값을 쓴다. */
+/* 고른 장치가 이 PC 가 접속하는 곳이 아니면(휴대폰, 끊은 PC) 공개 키 앞에 * 를 붙여 든다 */
+function others(){const L=S.lk||{},l=(L.enabled?L.devices||[]:[]).filter(d=>isMobile(d)||!S.hosts.some(h=>h.link===d.public));
+  return l.concat((S.phones||[]).filter(p=>!l.some(d=>d.public===p.public)).map(p=>({public:p.public,name:p.name,offers:['mobile'],gone:true})))}
+function otherName(d){return d.own&&d.own.toLowerCase()!==d.name.toLowerCase()?d.own+'('+d.name+')':d.name}
+const picked=()=>S.sel&&S.sel[0]==='*'?others().find(d=>'*'+d.public===S.sel):null;
+function devPick(show,cur){return '<div class="ln pick"><span class="lt"><b>'+T_('device')+' : '+esc(typeof cur==='string'?cur:fullName(cur))+'</b></span><span class="bl">'+mi('more',20)+'</span><select data-a="sel" aria-label="'+T_('device')+'">'+show.map(x=>'<option value="'+esc(x.name)+'"'+(x===cur?' selected':'')+'>'+esc(fullName(x))+'</option>').join('')+others().map(d=>'<option value="*'+esc(d.public)+'"'+('*'+d.public===S.sel?' selected':'')+'>'+esc(otherName(d))+'</option>').join('')+'</select></div>'}
+/* 휴대폰은 화면 보기와 파일 보내기만 된다 */
+function phoneModes(d){
+  const up=d.online&&d.trusted,ctl=(d.offers||[]).includes('phone'),st=d.gone?phoneState(d):devState(d),no=!isMobile(d)?'「장치」에서 「다시 연결」을 누르세요':!up?st:!ctl?'휴대폰의 「권한」에서 「PC 에서 이 휴대폰 조작」을 켜세요':'';
+  const say={terminal:isMobile(d)?'휴대폰에는 없는 기능':no,remote:no,files:no||(S.phSend==='run'?'보내는 중…':S.phSend||'휴대폰의 다운로드 폴더로 보내기')};
+  return devPick(hostRows(),otherName(d))+UI.modes.filter(m=>!m.under).map(m=>line(m.icon,m.name,esc(say[m.id]),'','data-a="'+(m.id==='remote'?'phview':'phsend')+'"'+(m.id==='terminal'||no||m.id==='files'&&S.phSend==='run'?' disabled':''))).join('')+(S.mErr?'<div class="msg">'+esc(S.mErr)+'</div>':'');
+}
+/* 휴대폰 화면. 누르면 누르기, 끌면 밀기, 길게 누르면 길게 누르기로 보낸다 */
+const PH={d:null,img:'',w:0,h:0,err:'',tok:0,at:null,busy:0};
+function phonePage(){
+  return '<div class="phw"><div class="phs"><img id="phimg" alt="휴대폰 화면" draggable="false"'+(PH.img?' src="'+PH.img+'"':' hidden')+'><div class="note" id="pherr">'+esc(PH.err||(PH.img?'':'화면을 받는 중…'))+'</div></div><div class="phk">'+
+    [['back','뒤로'],['home','홈'],['recents','최근 앱'],['wake','화면 켜기']].map(k=>'<button class="btn sec" data-a="phkey" data-k="'+k[0]+'">'+k[1]+'</button>').join('')+
+    '<input class="in" id="phtype" placeholder="입력란에 넣을 글" autocomplete="off" spellcheck="false">'+btn('sec','입력','phtype')+'</div></div>'}
+async function phoneLoop(){
+  const my=++PH.tok;let first=true;
+  while(PH.tok===my&&S.tab==='modes'&&S.mv==='phone'){
+    if(document.hidden){await new Promise(r=>setTimeout(r,1000));continue}
+    let bad='';
+    try{const r=await call('phone.shot',{public:PH.d.public,name:PH.d.name,first});PH.img='data:image/jpeg;base64,'+r.image;PH.w=r.width;PH.h=r.height}catch(e){bad=String(e.message||e)}
+    if(PH.tok!==my)return;first=false;PH.err=bad;
+    const i=$('#phimg'),n=$('#pherr');if(i&&PH.img){i.src=PH.img;i.hidden=false;i.style.opacity=bad?.4:1}if(n)n.textContent=bad;
+    await new Promise(r=>setTimeout(r,bad?3000:350));
+  }
+  if(PH.tok===my)call('phone.close').catch(()=>{});
+}
+async function phoneDo(q){PH.busy++;try{await call('phone.act',{public:PH.d.public,q})}catch(e){const n=$('#pherr');if(n)n.textContent=String(e.message||e)}PH.busy--}
+function phonePoint(e){const r=$('#phimg').getBoundingClientRect();return {x:Math.min(PH.w-1,Math.max(0,Math.round((e.clientX-r.left)/r.width*PH.w))),y:Math.min(PH.h-1,Math.max(0,Math.round((e.clientY-r.top)/r.height*PH.h)))}}
+document.addEventListener('pointerdown',e=>{if(e.target.id==='phimg'&&e.button===0){e.preventDefault();e.target.setPointerCapture(e.pointerId);PH.at={p:phonePoint(e),t:Date.now()}}});
+document.addEventListener('pointerup',e=>{const a=PH.at;PH.at=null;if(!a||!$('#phimg'))return;const b=phonePoint(e),ms=Date.now()-a.t;
+  if(Math.hypot(b.x-a.p.x,b.y-a.p.y)<PH.w/40)phoneDo({op:'tap',x:a.p.x,y:a.p.y,ms:ms>450?Math.min(ms,3000):60});else phoneDo({op:'swipe',x:a.p.x,y:a.p.y,x2:b.x,y2:b.y,ms:Math.max(80,Math.min(ms,3000))})});
+document.addEventListener('pointercancel',()=>{PH.at=null});
 function modesPage(){
+  const o1=picked();if(o1)return phoneModes(o1);
   const s=selHost(false),h=s.h;
   if(!h)return grp('',card(emptyBox('등록된 PC가 없습니다')));
   const ssh=h.kind==='ssh',here=MAC?'이 Mac':'이 PC';
@@ -860,13 +914,17 @@ function modesPage(){
   const say={terminal:ssh?'고른 PC에 접속한 명령 창을 엽니다.':here+'의 명령 창을 엽니다.',terminal_claude:'명령 창에서 Claude Code를 바로 엽니다. 지금 작업 폴더는 '+(h.workdir?esc(h.workdir):'홈')+', 권한은 「'+perm+'」이며 「연결 설정」에서 바꿉니다.',remote:'PC의 화면을 보고 조작합니다.',remote_claude:'원격 화면과 그 PC의 Claude Code 명령 창을 함께 엽니다.',files:'PC와 파일과 폴더를 주고받습니다(SFTP).'};
   const act={terminal:'mopen" data-c="',terminal_claude:'mopen" data-c="1',remote:'mremote" data-c="',remote_claude:'mremote" data-c="1',files:'mfiles'};
   const show=s.list.filter(x=>x===h||hostRows().includes(x));
-  return '<div class="ln pick"><span class="lt"><b>'+T_('pc')+'</b></span><span class="bl"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(label(h))+'</span>'+mi('more',20)+'</span><select data-a="sel" aria-label="PC">'+show.map(x=>'<option value="'+esc(x.name)+'"'+(x===h?' selected':'')+'>'+esc(label(x))+'</option>').join('')+'</select></div>'+
-    UI.modes.map(m=>{HELP.push([m.name,say[m.id]]);const far=/^(remote|files)/.test(m.id),busy=S.mBusy&&(S.mBusy==='c')===(m.id==='remote_claude')&&/^remote/.test(m.id);
-      return line(m.icon,m.name,busy?'여는 중…':'','','data-a="'+act[m.id]+'"'+(far&&(!ssh||S.mBusy)?' disabled':''))}).join('')+
-    (S.mErr?'<div class="msg">'+esc(S.mErr)+'</div>':ssh?'':'<div class="note">원격과 파일전송은 다른 PC를 고르면 쓸 수 있습니다</div>')+
+  return devPick(show,h)+
+    UI.modes.map(m=>{HELP.push([m.name,say[m.id]]);if(m.under&&!S.mOpen[m.under])return '';
+      const far=/^(remote|files)/.test(m.id),busy=S.mBusy&&(S.mBusy==='c')===(m.id==='remote_claude')&&/^remote/.test(m.id),off=far&&(!ssh||S.mBusy);
+      if(m.under){const c=S.cl[h.name]||{},no=c.has===false,inst=c.busy?'<span class="val">'+T_('installing')+'</span>':'<span class="btn sec">'+T_('install')+'</span>';
+        return line(m.icon,m.name,busy?'여는 중…':no?(c.err?esc(c.err):T_('noClaude')):'',no&&!off?inst:'','data-a="'+(no?'minst" data-r="'+(far?1:''):act[m.id])+'"'+(off||no&&c.busy?' disabled':'')).replace('class="ln"','class="ln sub"')}
+      const kid=UI.modes.some(x=>x.under===m.id),o=!!S.mOpen[m.id];
+      return '<div class="ln'+(off?' off':'')+'" role="button" tabindex="0" '+(off?'aria-disabled="true"':'data-a="'+act[m.id]+'"')+'><span class="li">'+mi(m.icon)+'</span><span class="lt"><b>'+m.name+'</b>'+(busy?'<small>여는 중…</small>':'')+'</span>'+(kid?'<button class="fold'+(o?' on':'')+'" data-a="mfold" data-m="'+m.id+'" aria-expanded="'+o+'" aria-label="'+m.name+' Claude '+(o?'접기':'펼치기')+'">'+mi('go')+'</button>':'<span class="chev" style="display:flex">'+mi('go')+'</span>')+'</div>'}).join('')+
+    (S.mErr?'<div class="msg">'+esc(S.mErr)+'</div>':ssh?'':'<div class="note">원격과 파일전송은 다른 장치를 고르면 쓸 수 있습니다</div>')+
     '<div>'+tx(T_('connect'),'host','data-i="'+S.hosts.indexOf(h)+'"')+'</div>';
 }
-/* 이 PC 화면 내주기. 상대는 이 PC 에 SSH 로 접속한 뒤 여기서 정한 비밀번호까지 맞아야 볼 수 있다 */
+/* 이 PC 화면 허용. 상대는 이 PC 에 SSH 로 접속한 뒤 여기서 정한 비밀번호까지 맞아야 볼 수 있다 */
 function sharePage(here){
   const R=S.rem;if(!R)return '';
   const t='';
@@ -966,9 +1024,32 @@ async function fsStart(s,replace){
     FS.sel[s]=new Set();await fsPoll();
   }catch(e){FS.err[other]=String(e.message||e);fsPaint()}
 }
+/* 고른 장치에 Claude Code 가 있는지는 하위 항목을 펼쳤을 때 묻는다 */
+async function claudeAsk(){
+  const s=selHost(false),h=s&&s.h;if(!h||S.tab!=='modes'||!Object.values(S.mOpen).some(Boolean))return;
+  const c=S.cl[h.name];if(c&&(c.busy||c.ask||c.has&&Date.now()-c.at<600000||Date.now()-c.at<20000))return;
+  S.cl[h.name]={has:c&&c.has,err:c&&c.err,ask:1,at:0};let has=null;
+  try{has=(await call('claude.check',{name:h.name})).has}catch(e){}
+  S.cl[h.name]={has,err:has===false&&c?c.err:'',at:Date.now()};if(S.tab==='modes'&&S.mv!=='files')render(true);
+}
 async function modeAct(a,el){
   const s=el.dataset.s;
-  if(a==='mopen'){S.mErr='';try{const n=selHost(false).h.name;await call('terminal.open',{name:n,claude:!!el.dataset.c});meet(n)}catch(e){S.mErr=String(e.message||e)}render(true)}
+  if(a==='phview'){PH.d=picked();PH.img=PH.err='';S.mErr='';S.mv='phone';render();phoneLoop()}
+  else if(a==='phkey')await phoneDo(el.dataset.k==='wake'?{op:'wake'}:{op:'key',key:el.dataset.k});
+  else if(a==='phtype'){const v=$('#phtype').value;if(v){$('#phtype').value='';await phoneDo({op:'type',text:v})}}
+  else if(a==='phsend'){
+    const d=picked(),p=d&&await pick('pick.file','보낼 파일 선택','');if(!p)return;
+    S.mErr='';S.phSend='run';render(true);
+    try{const v=await call('phone.send',{public:d.public,name:d.name,path:p});S.phSend='보냄 · '+(v.saved||'')}catch(e){S.phSend='';S.mErr=String(e.message||e)}
+    if(S.tab==='modes'&&S.mv!=='files'&&S.mv!=='phone')render(true)}
+  else if(a==='mfold'){const m=el.dataset.m;S.mOpen[m]=!S.mOpen[m];render(true);claudeAsk()}
+  else if(a==='minst'){
+    const n=selHost(false).h.name,far=!!el.dataset.r;if((S.cl[n]||{}).busy)return;
+    S.cl[n]={has:false,busy:1,at:Date.now()};render(true);
+    try{await call('claude.install',{name:n});S.cl[n]={has:true,at:Date.now()}}catch(e){S.cl[n]={has:false,err:String(e.message||e),at:Date.now()}}
+    if(S.tab==='modes'&&S.mv!=='files')render(true);
+    if(S.cl[n].has&&selHost(false).h.name===n)await modeAct(far?'mremote':'mopen',{dataset:{c:'1'}})}
+  else if(a==='mopen'){S.mErr='';try{const n=selHost(false).h.name;await call('terminal.open',{name:n,claude:!!el.dataset.c});meet(n)}catch(e){S.mErr=String(e.message||e)}render(true)}
   else if(a==='mremote'){
     if(S.mBusy)return;
     const n=selHost(false).h.name,c=!!el.dataset.c;S.mErr='';S.mBusy=c?'c':'r';render(true);
@@ -1309,7 +1390,7 @@ function hostMore(dev){
     else out+=grp('',card(row('root 권한으로 실행',Q('접속 계정에 비밀번호 없는 sudo가 설정되어 있어야 합니다. 켜면 Claude Code는 전체 허용을 쓸 수 없습니다.'),tg('asRoot',!!hh.run_as_root))),Q(''));
   }
   const arm=S.confirm&&S.confirm.key==='host';
-  out+='<div class="card"><div class="row click center'+(arm?' arm':'')+'" data-a="delhost">'+(arm?'한 번 더 누르면 삭제됩니다':'PC 삭제…')+'</div></div>'+
+  if(!dev)out+='<div class="card"><div class="row click center'+(arm?' arm':'')+'" data-a="delhost">'+(arm?'한 번 더 누르면 삭제됩니다':'PC 삭제…')+'</div></div>'+
        '<div class="msg" id="hostmsg" style="'+(S.hostMsg?'':'display:none')+'">'+esc(S.hostMsg)+'</div>';
   return out;
 }
@@ -1333,10 +1414,10 @@ function hostDetail(){
     goRow(T_('theme'),esc(nm||T_('baseTheme')),'data-a="h2term"')+
     (f.kind==='ssh'&&!HA.link?goRow('SSH 키',HA.identity_file?esc(HA.identity_file.split(/[\\/]/).pop()):'기본 SSH 키','data-a="hsub" data-t="ssh"'):'')+
     (dev?goRow('연결 정보','','data-a="fsub" data-t="conn"'):'');
-  const left=(aliasKeys(HA).length?aliasRow(label(HA),''):'')+(me||dev?devFacts(dev,HA):'')+(dev?'':hostConn(HA,null));
-  const right=(dev?devAccess(dev):'')+grp('PC 설정',card(set))+hostTest()+
+  const left=aliasRow(label(HA),'')+(me||dev?devFacts(dev,HA):'')+(dev?'':hostConn(HA,null));
+  const right=grp('PC 설정',card(set))+hostTest()+
     (same.length?grp('같은 PC로 가는 다른 연결',card(same.map(x=>goRow(esc(x.name),x.link?(x.link_via?'온라인 · '+T_('via'):'온라인'):'SSH','data-a="host" data-i="'+S.hosts.indexOf(x)+'"')).join(''))):'')+
-    (dev?devEnd(dev):me?'':hostMore(null));
+    (dev&&!HA.synced?tx(S.confirm&&S.confirm.key==='host'?'한 번 더 누르면 빠집니다':T_('unsynced')+'에서 빼기','delhost','',true):dev||me?'':hostMore(null));
   return '<div class="two"><div>'+left+'</div><div>'+right+'</div></div>';
 }
 function termSummary(name){
@@ -1375,6 +1456,7 @@ function renderHdr(){
     $('#hdr').innerHTML='<button class="back" data-a="tback" aria-label="뒤로">'+mi('back')+'</button><h1>'+esc(t)+'</h1><span class="saved" id="saved">'+ic('check',12,2)+'저장됨</span>';
     return;
   }
+  if(S.tab==='modes'&&S.mv==='phone'){$('#hdr').className='hdr sub';$('#hdr').innerHTML='<button class="back" data-a="mback" aria-label="뒤로">'+mi('back')+'</button><h1>'+esc(PH.d.name)+'</h1>';return}
   if(S.tab==='modes'&&S.mv==='files'){
     $('#hdr').className='hdr sub';
     $('#hdr').innerHTML='<button class="back" data-a="mback" aria-label="뒤로">'+mi('back')+'</button><h1>파일전송</h1>';
@@ -1384,7 +1466,7 @@ function renderHdr(){
   let l='',t=TITLES[S.tab],r='';
   if(PARENT[S.tab]){l=back('upback','뒤로');if(PARENT[S.tab]==='hosts')t=(S.sel?label(hostByName(S.sel)||{name:S.sel})+' · ':'')+t}
   else if(S.tab==='hosts'&&S.F){const h=S.F.isNew?null:hostByName(S.F.orig);l=back('back','뒤로');t=S.F.sub==='conn'?'연결 정보':S.F.sub==='startup'?'접속 후 명령':h?label(h):S.F.f.name||'새 서버'}
-  else if(S.tab==='hosts'&&S.D){l=back('back','뒤로');t=(lkDev(S.D)||{}).name||'장치'}
+  else if(S.tab==='hosts'&&S.D){l=back('back','뒤로');t=(lkDev(S.D)||(S.phones||[]).find(p=>'*'+p.public===S.D)||{}).name||'장치'}
   else if(S.tab==='logs')r=tx(TITLES.jobs,'tab','data-t="jobs"')+tx(T_('clear'),'logclear');
   $('#hdr').className='hdr';$('#hdr').innerHTML=l+'<h1>'+esc(t)+'</h1>'+saved+r;
 }
@@ -1497,8 +1579,8 @@ async function leaveDetail(){
 /* 데이터 읽기 */
 async function loadHosts(reload){
   const r=await call('hosts.list',{reload:!!reload});
-  const same=JSON.stringify(r.hosts)===JSON.stringify(S.hosts)&&r.error===S.error;
-  S.hosts=r.hosts;S.error=r.error||null;S.notes=r.notes||[];
+  const same=JSON.stringify([r.hosts,r.phones||[]])===JSON.stringify([S.hosts,S.phones])&&r.error===S.error;
+  S.hosts=r.hosts;S.phones=r.phones||[];S.error=r.error||null;S.notes=r.notes||[];
   if(r.security){S.sec=r.security}
   return !same;
 }
@@ -1544,6 +1626,7 @@ async function enter(tab){
     else if(tab==='update'){await updCheck(false);if(S.upd&&S.upd.updated)call('app.update_seen').catch(()=>{})}
     else if(tab==='link'||tab==='net'){loadLink();S.lkp=await call('link.prepare');if(S.tab===tab)render(true)}
     else if(tab==='tunnel'||tab==='auto')await loadTunnel();
+    else if(tab==='modes'){loadLink();claudeAsk()}
     else if(tab==='hosts'){loadLink().then(probe,probe)}
     else if(tab==='behavior'){if(!S.term)S.term=await call('terminal.get');S.beh=await call('behavior.get');await loadTunnel();if(S.tab==='behavior')render(true)}
   }catch(e){}
@@ -1571,9 +1654,9 @@ document.addEventListener('click',async e=>{
    case 'dev':S.D=el.dataset.k;S.lkErr='';S.lkMsg='';render();break;
    case 'fsub':S.F.sub=el.dataset.t;render();break;
    case 'orb':S.orb=el.dataset.k;S.lkErr='';render(true);break;
-   case 'rename':{const h=el.dataset.i?S.hosts[i]:!el.dataset.k&&S.F&&hostByName(S.F.orig),d=el.dataset.k?lkDev(el.dataset.k):null,now=h?label(h):d.name;
-     const v=await askName('같은 계정의 모든 기기에 이 이름으로 보입니다.',now,'저장');if(!v||v===now)break;
-     try{if(h){await saveAlias(aliasKeys(h),v===h.name?'':v);S.mach=await call('machines.named',{names:[h.name]})}else{await saveAlias([d.public].concat(!isMobile(d)&&d.own?['pc:'+d.own.trim().toLowerCase()]:[]),v);d.name=v}flash()}catch(err){S.lkErr=String(err.message||err)}render(true);break}
+   case 'rename':{const h=el.dataset.i?S.hosts[i]:!el.dataset.k&&!el.dataset.ph&&S.F&&hostByName(S.F.orig),d=el.dataset.k?lkDev(el.dataset.k):null,ph=el.dataset.ph&&S.phones.find(p=>p.public===el.dataset.ph),own=ph||h&&!h.synced,now=ph?ph.name:h?label(h):d.name;
+     const v=await askName(own?(MAC?'이 Mac':'이 PC')+'에만 이 이름으로 보입니다.':'같은 계정의 모든 기기에 이 이름으로 보입니다.',now,'저장');if(!v||v===now)break;
+     try{if(ph)S.phones=(await call('hosts.alias',{public:ph.public,alias:v})).phones;else if(h){await setName(h,v);S.mach=await call('machines.named',{names:[h.name]})}else{await saveAlias([d.public].concat(!isMobile(d)&&d.own?['pc:'+d.own.trim().toLowerCase()]:[]),v);d.name=v}flash()}catch(err){S.lkErr=String(err.message||err)}render(true);break}
    case 'span':S.logs.span=el.dataset.k;S.logs.peek=null;S.logs.sel=-1;try{localStorage.setItem('logs.span',S.logs.span)}catch(err){}render();await loadLogs();break;
    case 'ltoday':S.logs.date=today();S.logs.peek=null;render();await loadLogs();break;
    case 'lday':S.logs.date=parseDay(el.dataset.d);S.logs.span='day';S.logs.peek=null;render();await loadLogs();break;
@@ -1582,6 +1665,7 @@ document.addEventListener('click',async e=>{
    case 'upback':{const up=PARENT[S.tab],n=S.sel;await enter(up);
      if(up==='hosts'){const h=S.hosts.find(x=>x.name===n);if(h){S.F=newForm(h,false);S.hostMsg='';S.keyInst=null;S.startRun=null;render()}}break}
    case 'hsub':{const n=S.F.orig,t=el.dataset.t;await enter(t);S.sel=n;render();break}
+   case 'unphone':S.phones=await call('hosts.unphone',{public:el.dataset.ph});S.D=null;render();flash();break;
    case 'addhost':S.F=newForm({name:'새 PC',kind:'ssh',shell:'',host:'',port:'22',user:''},true);render();break;
    case 'seg':{
      const F=S.F;F.f[el.dataset.k]=el.dataset.v;F.touched[el.dataset.k]=true;
@@ -1683,7 +1767,7 @@ document.addEventListener('click',async e=>{
      render(true);break;
    case 'admOpen':try{await call('admin.open',{id:el.dataset.v})}catch(err){S.admErr=String(err.message||err);render(true)}break;
    case 'admOff':S.beh=await call('behavior.set',{adminMode:false});render(true);flash();break;
-   case 'mopen':case 'mremote':case 'rempw':case 'rempermit':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
+   case 'phview':case 'phkey':case 'phtype':case 'phsend':case 'mfold':case 'minst':case 'mopen':case 'mremote':case 'rempw':case 'rempermit':case 'mfiles':case 'mback':case 'fsel':case 'fup':case 'fre':case 'fnew':case 'fgo':case 'fyes':case 'fno':case 'fcancel':await modeAct(a,el);break;
    case 'tg':{
      const k=el.dataset.k;
      if(k==='asRoot'){const F=S.F;await doSave();const hh=S.hosts.find(x=>x.name===F.orig);if(!hh)break;const r=await call('hosts.save',{original:hh.name,host:{run_as_root:!hh.run_as_root}});if(r.saved){S.hosts=r.hosts;render(true);flash()}}
@@ -1731,7 +1815,7 @@ async function secSave(list){
 document.addEventListener('change',async e=>{
   const t=e.target;
   if(t.dataset&&t.dataset.ho&&S.th){const k=t.dataset.ho;S.th.o[k]=(k==='history'||k==='keepalive')?(parseInt(t.value,10)||0):t.value.trim();hoSchedule(0);if(t.tagName==='SELECT')render(true)}
-  else if(t.dataset&&t.dataset.a==='sel'){S.sel=t.value;render(true)}
+  else if(t.dataset&&t.dataset.a==='sel'){S.sel=t.value;S.mErr=S.phSend='';render(true);claudeAsk()}
   else if(t.id==='logsid'){const L=S.logs;L.sid=t.value;L.sel=-1;$('#logbody').innerHTML=logBody()}
   else if(t.dataset&&t.dataset.tv){
     const o={};o[t.dataset.tv]=t.value.trim();S.tunErr='';
@@ -1810,7 +1894,7 @@ $('#view').addEventListener('scroll',e=>$('.main').classList.toggle('scrolled',e
   setTimeout(async()=>{await updCheck(true);const U=S.upd;if(U&&U.newer&&!U.auto&&!U.skip)updAsk()},1500);
   let tk=0;const touch=()=>{const n=Date.now();if(n-tk>10000){tk=n;call('app.touch').catch(()=>{})}};
   document.addEventListener('pointerdown',touch,true);document.addEventListener('keydown',touch,true);
-  setInterval(()=>{status();if(S.tab==='hosts'&&!document.hidden)probe();if(S.tab==='update'&&!document.hidden)updCheck(false);if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='hosts'&&!S.F&&!S.D&&!document.hidden&&!$('#ask'))call('link.status').then(v=>{const a=x=>JSON.stringify([x&&x.devices,x&&x.aliases]);if(a(v)!==a(S.lk)){S.lk=v;if(S.tab==='hosts'&&!S.F&&!S.D)render(true)}else S.lk=v}).catch(()=>{});if((S.tab==='link'||S.tab==='net')&&!S.lkBusy&&!typing())loadLink()},4000);
+  setInterval(()=>{status();if(S.tab==='hosts'&&!document.hidden)probe();if(S.tab==='update'&&!document.hidden)updCheck(false);if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='hosts'&&!S.F&&!S.D&&!document.hidden&&!$('#ask'))call('link.status').then(v=>{loadHosts().then(c=>{if(c&&S.tab==='hosts'&&!S.F&&!S.D&&!typing())render(true)}).catch(()=>{});const a=x=>JSON.stringify([x&&x.devices,x&&x.aliases,x&&x.name,x&&x.state]);if(a(v)!==a(S.lk)){S.lk=v;if(S.tab==='hosts'&&!S.F&&!S.D)render(true)}else S.lk=v}).catch(()=>{});if((S.tab==='link'||S.tab==='net')&&!S.lkBusy&&!typing())loadLink()},4000);
 })();
 window.__claudy={S:S,render:render,go:t=>enter(t),found:()=>updCheck(false),ask:async()=>{await updCheck(false);updAsk()}};
 })();

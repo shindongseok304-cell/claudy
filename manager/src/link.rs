@@ -95,6 +95,7 @@ pub fn add_hosts(devices: &Value, hosts: &mut Vec<Host>, seen: &mut Vec<String>)
         if !via.is_empty() {
             extra.insert("link_via".into(), toml::Value::String(via.into()));
         }
+        extra.insert("synced".into(), toml::Value::Boolean(true));
         hosts.push(Host { name, kind: "ssh".into(), host: "claudy-link".into(), user: "claudy".into(), shell: if windows { "powershell".into() } else { String::new() }, claude: claude.into(), extra, ..Default::default() });
     };
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -106,6 +107,41 @@ pub fn add_hosts(devices: &Value, hosts: &mut Vec<Host>, seen: &mut Vec<String>)
         }
     }
     changed
+}
+
+/// 비동기화 리스트에 둔 휴대폰. 이 파일이 있으면 두 리스트로 나누는 일을 마친 것이다
+pub fn phones_file(data: &Path) -> PathBuf {
+    dir(data).join("phones.json")
+}
+
+pub fn phones(data: &Path) -> Vec<Value> {
+    std::fs::read_to_string(phones_file(data)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_phones(data: &Path, l: &[Value]) -> Result<(), String> {
+    std::fs::write(phones_file(data), json!(l).to_string()).map_err(|e| format!("저장하지 못했습니다: {e}"))
+}
+
+/// 한 목록이던 이전 판에서 올라오면 지금 목록을 모두 비동기화 리스트로 두고, 보이던 이름을 이 PC 의 별명으로 굳힌다. 한 번만 한다
+pub fn split(data: &Path, devices: &Value, hosts: &mut [Host], seen: &[String], machines: &Value) -> bool {
+    let l = devices.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if l.is_empty() || phones_file(data).exists() {
+        return false;
+    }
+    let mut kept = Vec::new();
+    if !seen.is_empty() {
+        let st = status(data);
+        kept = l.iter().filter(|d| d["offers"].as_array().is_some_and(|o| o.iter().any(|x| x == "phone" || x == "mobile"))).map(|d| json!({"public": d["public"], "name": d["name"]})).collect();
+        for h in hosts.iter_mut().filter(|h| h.alias().is_empty()) {
+            let own = h.link().filter(|k| k.1.is_empty()).map(|k| k.0.to_string()).or_else(|| (h.kind == "local").then(|| st["public"].as_str().unwrap_or("").to_string()));
+            let pc = machines[&h.name]["machine"].as_str().map(|m| format!("pc:{}", m.to_lowercase()));
+            let name = own.iter().chain(pc.iter()).find_map(|k| st["aliases"][k].as_str()).map(String::from);
+            if let Some(n) = name {
+                h.set_alias(&n);
+            }
+        }
+    }
+    save_phones(data, &kept).is_ok()
 }
 
 pub fn seen_hosts(data: &Path) -> Vec<String> {
@@ -365,6 +401,27 @@ mod tests {
         hosts.truncate(1);
         assert!(!add_hosts(&dev, &mut hosts, &mut seen));
         assert_eq!(hosts.len(), 1);
+    }
+
+    #[test]
+    fn old_list_becomes_the_unsynced_list_once() {
+        let d = std::env::temp_dir().join(format!("claudy-split-{}", std::process::id()));
+        std::fs::create_dir_all(dir(&d)).unwrap();
+        std::fs::write(enabled_file(&d), "").unwrap();
+        std::fs::write(dir(&d).join("aliases.json"), r#"{"names":{"AAA":"회사","pc:srv":"서버"}}"#).unwrap();
+        let dev = json!([{"public":"AAA","name":"회사","offers":["shell"],"trusted":true,"pc":{}}, {"public":"PPP","name":"폰","offers":["phone"],"trusted":true}, {"public":"NNN","name":"새 PC","offers":["shell"],"trusted":true,"pc":{}}]);
+        let mut a = Host { name: "OFFICE".into(), kind: "ssh".into(), ..Default::default() };
+        a.extra.insert("link".into(), "AAA".into());
+        let mut hosts = vec![Host::this_pc(), a, Host { name: "web".into(), kind: "ssh".into(), ..Default::default() }];
+        let mut seen = vec!["AAA".to_string()];
+        assert!(!split(&d, &json!([]), &mut hosts, &seen, &json!({})), "로그인 전에는 나누지 않는다");
+        assert!(split(&d, &dev, &mut hosts, &seen, &json!({"web": {"machine": "SRV"}})));
+        assert_eq!(hosts.iter().map(|h| (h.alias(), h.synced())).collect::<Vec<_>>(), [("", false), ("회사", false), ("서버", false)]);
+        assert_eq!(phones(&d), [json!({"public": "PPP", "name": "폰"})]);
+        assert!(add_hosts(&dev, &mut hosts, &mut seen));
+        assert!(hosts.len() == 4 && hosts[3].synced(), "뒤에 들어온 장치는 동기화 리스트다");
+        assert!(!split(&d, &dev, &mut hosts, &seen, &json!({})));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

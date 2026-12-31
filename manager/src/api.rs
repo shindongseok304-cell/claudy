@@ -169,6 +169,8 @@ pub fn host_json(h: &Host) -> Value {
         "run_as_root": h.run_as_root,
         "jump": h.jump,
         "desktop": h.desktop,
+        "synced": h.synced(),
+        "alias": h.alias(),
     })
 }
 
@@ -291,8 +293,14 @@ fn cmd_hosts_delete(st: &mut AppState, args: &Value) -> Result<Value, String> {
         return Ok(json!({"saved": false, "message": "PC는 최소 한 개가 있어야 합니다."}));
     }
     let before = next.hosts.len();
-    next.hosts.retain(|h| h.name != name);
-    if next.hosts.len() == before {
+    // 계정에 있는 장치면 비동기화 리스트에서만 뺀다. 동기화 리스트와 모드에서는 계속 쓴다
+    let devices = crate::link::status(&st.dd.dir)["devices"].take();
+    let known = |k: &str| devices.as_array().is_some_and(|l| l.iter().any(|d| d["public"] == k));
+    let kept = next.hosts.iter_mut().find(|h| h.name == name && !h.synced() && h.link().is_some_and(|l| known(l.0))).map(|h| h.sync()).is_some();
+    if !kept {
+        next.hosts.retain(|h| h.name != name);
+    }
+    if !kept && next.hosts.len() == before {
         return Err(format!("PC를 찾을 수 없습니다: {name}"));
     }
     st.save_model(next)?;
@@ -669,7 +677,7 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             if args.get("reload").and_then(Value::as_bool) == Some(true) && mtime(&path) != s.hosts_mtime {
                 s.load_hosts();
             }
-            Ok(json!({"hosts": hosts_value(&s), "error": s.load_error, "notes": s.notes, "security": s.model.as_ref().map(security_value)}))
+            Ok(json!({"hosts": hosts_value(&s), "error": s.load_error, "notes": s.notes, "security": s.model.as_ref().map(security_value), "phones": crate::link::phones(&s.dd.dir)}))
         }
         "hosts.save" => {
             let r = cmd_hosts_save(&mut lock(st), args);
@@ -677,6 +685,31 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
                 apply_terminal_bg(st);
             }
             r
+        }
+        // 비동기화 리스트의 별명. 이 PC 에만 둔다
+        "hosts.alias" => {
+            let mut s = lock(st);
+            let (name, public, alias) = (arg_str(args, "name"), arg_str(args, "public"), arg_str(args, "alias").trim().chars().take(40).collect::<String>());
+            if !public.is_empty() {
+                let mut l = crate::link::phones(&s.dd.dir);
+                for p in l.iter_mut().filter(|p| p["public"] == public.as_str()) {
+                    p["name"] = json!(alias);
+                }
+                crate::link::save_phones(&s.dd.dir, &l)?;
+            } else {
+                let mut m = need_model(&mut s)?.clone();
+                m.hosts.iter_mut().find(|h| h.name == name).ok_or_else(|| format!("PC를 찾을 수 없습니다: {name}"))?.set_alias(&alias);
+                s.save_model(m)?;
+            }
+            Ok(json!({"hosts": hosts_value(&s), "phones": crate::link::phones(&s.dd.dir)}))
+        }
+        // 비동기화 리스트에서 휴대폰을 뺀다. 계정에는 그대로 남는다
+        "hosts.unphone" => {
+            let dir = lock(st).dd.dir.clone();
+            let mut l = crate::link::phones(&dir);
+            l.retain(|p| p["public"] != args["public"]);
+            crate::link::save_phones(&dir, &l)?;
+            Ok(json!(l))
         }
         "hosts.delete" => {
             let r = cmd_hosts_delete(&mut lock(st), args);
@@ -713,6 +746,24 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         "host.trust_key" => {
             let h = pick_host(&lock(st), args)?;
             cmd_host_trust(h)
+        }
+        c if c.starts_with("phone.") => {
+            let dir = lock(st).dd.dir.clone();
+            let r = crate::phone::dispatch(&crate::link::dir(&dir), c, args);
+            // 화면은 열 때 한 번만 적는다
+            let tool = if c == "phone.send" { "files" } else if args["first"] == true { "remote" } else { "" };
+            if !tool.is_empty() {
+                logs::append(&dir.join("logs"), tool, &arg_str(args, "name"), r.is_ok());
+            }
+            r
+        }
+        "claude.check" => {
+            let h = pick_host(&lock(st), args)?;
+            Ok(crate::claude::check(&h))
+        }
+        "claude.install" => {
+            let h = pick_host(&lock(st), args)?;
+            crate::claude::install(&h)
         }
         "claude.get" => cmd_claude_get(&lock(st), args),
         "claude.set" => cmd_claude_set(&mut lock(st), args),
@@ -955,6 +1006,10 @@ fn sync_link_hosts(st: &Shared, devices: &Value) {
     }
     let Some(mut m) = s.model.clone() else { return };
     let (mut seen, before) = (crate::link::seen_hosts(&dir), m.hosts.len());
+    if crate::link::split(&dir, devices, &mut m.hosts, &seen, &machines(&dir)) && s.save_model(m.clone()).is_err() {
+        let _ = std::fs::remove_file(crate::link::phones_file(&dir));
+        return;
+    }
     if crate::link::add_hosts(devices, &mut m.hosts, &mut seen) && (m.hosts.len() == before || s.save_model(m).is_ok()) {
         crate::link::save_seen(&dir, &seen);
     }
