@@ -955,6 +955,17 @@ mod tests {
             assert_eq!(lock().moved.load(Relaxed), big.len() as u64 - 20_000_000 + BACK);
             std::fs::remove_file(PathBuf::from(remote).join(name)).unwrap();
         }
+        // 보내는 도중에 연결이 끊기면 저절로 다시 붙어 끝낸다
+        let huge: Vec<u8> = big.iter().copied().cycle().take(600_000_000).collect();
+        std::fs::write(a.join("끊김.bin"), &huge).unwrap();
+        start(h.clone(), o.clone(), true, &ap, remote, vec![Item { name: "끊김.bin".into(), dir: false, size: 0 }], false).unwrap();
+        while lock().moved.load(Relaxed) < 30_000_000 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(std::process::Command::new("pkill").args(["-9", "-f", &format!("ssh .*{}.* sftp", p[2])]).status().unwrap().success());
+        all_ok(wait());
+        assert!(std::fs::read(PathBuf::from(remote).join("끊김.bin")).unwrap() == huge);
+        std::fs::remove_file(PathBuf::from(remote).join("끊김.bin")).unwrap();
         mkdir(&h, &o, remote, "새 폴더").unwrap();
         assert!(remote_list(&h, &o, &join(remote, "새 폴더")).unwrap().1.is_empty());
         assert!(remote_list(&h, &o, "/없는/폴더").is_err());

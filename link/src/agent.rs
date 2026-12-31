@@ -878,6 +878,8 @@ async fn connect(ctx: &Arc<Ctx>, peer: &str) -> Option<quinn::Connection> {
             tokio::spawn(serve(ctx.clone(), peer.to_string(), c.clone()));
             Some(c)
         }
+        // 그 사이 상대가 걸어온 연결이 있으면 그것을 쓴다
+        Err(_) if ctx.direct.live(peer).is_some() => ctx.direct.live(peer),
         Err(e) => {
             ctx.store.log(&format!("직접 연결 안 됨 {}: {e}", util::fingerprint(peer)));
             None

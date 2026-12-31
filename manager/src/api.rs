@@ -988,7 +988,12 @@ pub fn spawn_link_hosts(st: Shared) {
         let mut last = Value::Null;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3));
-            let dir = lock(&st).dd.dir.clone();
+            // 연결 프로그램이 죽었으면 다시 띄운다
+            let (agent, dir) = {
+                let s = lock(&st);
+                (s.link.clone(), s.dd.dir.clone())
+            };
+            agent.apply(&dir);
             let devices = crate::link::status(&dir)["devices"].take();
             if devices != last {
                 sync_link_hosts(&st, &devices);
