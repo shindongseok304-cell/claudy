@@ -106,7 +106,7 @@ pub fn dispatch(d: &Path, cmd: &str, args: &Value) -> Result<Value, String> {
     let public = args["public"].as_str().unwrap_or("");
     match cmd {
         "phone.shot" => {
-            let (v, b) = ask(d, public, &json!({"op": "shot", "max": 1400}), &[], true)?;
+            let (v, b) = ask(d, public, &json!({"op": "shot", "max": 1260, "view": true}), &[], true)?;
             Ok(json!({"width": v["width"], "height": v["height"], "image": base64::engine::general_purpose::STANDARD.encode(b)}))
         }
         "phone.act" => {

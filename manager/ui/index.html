@@ -908,7 +908,7 @@ async function phoneLoop(){
     try{const r=await call('phone.shot',{public:PH.d.public,name:PH.d.name,first});PH.img='data:image/jpeg;base64,'+r.image;PH.w=r.width;PH.h=r.height}catch(e){bad=String(e.message||e)}
     if(PH.tok!==my)return;first=false;PH.err=bad;
     const i=$('#phimg'),n=$('#pherr');if(i&&PH.img){i.src=PH.img;i.hidden=false;i.style.opacity=bad?.4:1}if(n)n.textContent=bad;
-    await new Promise(r=>setTimeout(r,bad?3000:350));
+    await new Promise(r=>setTimeout(r,bad?3000:20));
   }
   if(PH.tok===my)call('phone.close').catch(()=>{});
 }

@@ -131,3 +131,9 @@ if (Test-Path $mgr) {
 }
 Remove-Item -Recurse -Force $u -ErrorAction SilentlyContinue
 L "RESULT $result"
+# 백신이 실행을 붙잡으면 되돌린 것도 켜지지 않아 그 PC 에 다시 접속할 길이 없어진다. 켜질 때까지 30분 동안 1분마다 다시 켠다
+$curg = Join-Path $d 'ClaudyManager.exe'
+for ($i = 0; $i -lt 30 -and (Test-Path $curg) -and -not (Get-Process ClaudyManager -ErrorAction SilentlyContinue); $i++) {
+  StartMgr $curg
+  Start-Sleep 57
+}
