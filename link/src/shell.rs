@@ -22,8 +22,6 @@ use tokio::sync::mpsc;
 /// 상대에게 여는 범위
 #[derive(Debug, Clone, Default)]
 pub struct Give {
-    /// 파일을 주고받지 않는다(중개 서버로 파일을 보내지 않기로 한 상대)
-    pub no_files: bool,
     /// 파일만 주고받는다. 명령과 화면은 열지 않는다
     pub only_files: bool,
     /// 파일전송에 열어 둔 폴더. 비면 모두
@@ -209,7 +207,7 @@ impl Handler for Guest {
         }
     }
     async fn subsystem_request(&mut self, id: ChannelId, name: &str, session: &mut Session) -> Result<(), Self::Error> {
-        let Some(ch) = self.open.remove(&id).filter(|_| name == "sftp" && !self.give.no_files) else { return session.channel_failure(id) };
+        let Some(ch) = self.open.remove(&id).filter(|_| name == "sftp") else { return session.channel_failure(id) };
         if let Some(r) = self.route.clone().filter(|r| r.remote()) {
             return match r.ssh(&["-s"], &["sftp"]) {
                 Ok(p) => {

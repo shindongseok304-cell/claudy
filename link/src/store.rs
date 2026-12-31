@@ -119,9 +119,6 @@ pub struct Settings {
     /// 받을 때 허용할 서비스와 이 PC 의 포트(127.0.0.1 만)
     #[serde(default = "default_services")]
     pub services: BTreeMap<String, u16>,
-    /// 직접 연결이 안 될 때 파일을 중개 서버로 보내는 것을 허용한다. 기본 꺼짐
-    #[serde(default)]
-    pub relay_files: bool,
     /// 파일전송으로 열어 둘 폴더. 비면 이 PC 의 모든 폴더를 연다
     #[serde(default)]
     pub shares: Vec<Share>,
@@ -150,7 +147,6 @@ impl Default for Settings {
             refused: Default::default(),
             accept_chosen: false,
             services: default_services(),
-            relay_files: false,
             shares: Vec::new(),
             files_only: Default::default(),
             device_name: String::new(),

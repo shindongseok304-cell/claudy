@@ -16,6 +16,13 @@ const MAX_FILE: u64 = 2 << 30;
 /// 화면을 보는 동안 이어 쓰는 통로
 static LINE: Mutex<Option<(String, TcpStream)>> = Mutex::new(None);
 
+/// 직접 잇지 못했으면 그 까닭. 실행기가 상태에 적는다
+fn blocked(d: &Path, public: &str) -> Option<String> {
+    let st: Value = serde_json::from_str(&std::fs::read_to_string(d.join("status.json")).ok()?).ok()?;
+    let one = st["devices"].as_array()?.iter().find(|x| x["public"] == public)?;
+    (one["route"] == "none").then(|| format!("휴대폰과 직접 연결하지 못했습니다. {}", one["route_why"].as_str().unwrap_or("")))
+}
+
 fn open(d: &Path, public: &str) -> Result<TcpStream, String> {
     let st: Value = std::fs::read_to_string(d.join("status.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("로그인이 필요합니다")?;
     let one = st["devices"].as_array().into_iter().flatten().find(|x| x["public"] == public).ok_or("계정에 없는 휴대폰입니다")?;
@@ -66,7 +73,7 @@ fn ask(d: &Path, public: &str, q: &Value, body: &[u8], again: bool) -> Result<(V
         s = open(d, public)?;
         r = talk(&mut s, q, body);
     }
-    let (v, b) = r.map_err(|_| "휴대폰이 답하지 않습니다. 휴대폰의 「장치」에서 이 PC의 「이 휴대폰 조작 허락」을 확인하세요")?;
+    let (v, b) = r.map_err(|_| blocked(d, public).unwrap_or_else(|| "휴대폰이 답하지 않습니다. 휴대폰의 「장치」에서 이 PC의 「이 휴대폰 조작 허락」을 확인하세요".into()))?;
     *line = Some((public.into(), s));
     if v["ok"] != true {
         return Err(v["err"].as_str().unwrap_or("휴대폰이 거절했습니다").into());

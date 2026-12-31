@@ -489,9 +489,8 @@ window.__demo=(function(){
     'link.admit':a=>{D.ref=(D.ref||[]).filter(k=>k!==a.key);if(!a.on)D.ref.push(a.key);return cmds['link.status']()},
     'link.files_only':a=>{D.fo=(D.fo||[]).filter(k=>k!==a.key);if(a.on)D.fo.push(a.key);return cmds['link.status']()},
     'link.share':a=>{D.sh=(D.sh||[]).filter(s=>s.path!==a.path||a.mode!=='off');const s=D.sh.find(s=>s.path===a.path);if(s)s.write=a.mode==='rw';else if(a.mode!=='off')D.sh.push({name:a.path.split(/[\\/]/).pop(),path:a.path,write:a.mode==='rw'});return cmds['link.status']()},
-    'link.relay_files':a=>{D.rf=a.on;return cmds['link.status']()},
     'link.alias':a=>{D.al=D.al||{};a.keys.forEach(k=>{if(a.name)D.al[k]=a.name;else delete D.al[k]});return cmds['link.status']()},
-    'link.status':()=>q.includes('loggedout')?{installed:true,provider:'google',enabled:false,state:'로그인 안 됨',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',services:{ssh:22},relay:'wss://relay.example.com',devices:[],log:[]}:({installed:true,aliases:D.al||{},public:'ME',provider:'google',enabled:true,state:'연결됨',detail:'',email:'user@example.com',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',accept_incoming:!q.includes('noaccept'),refused:D.ref||[],files_only:D.fo||[],shares:clone(D.sh||[]),relay_files:!!D.rf,services:{ssh:22,shell:0},relay:'wss://relay.example.com',devices:[{public:'AAA',fingerprint:'1111-2222-3333',name:(D.al||{}).AAA||'회사 PC',own:'OFFICE-7',route:q.includes('relay')?'relay':'direct',route_why:q.includes('relay')?'두 기기 사이의 공유기나 방화벽이 직접 연결을 막고 있습니다':'',online:true,trusted:true,code:'483920',offers:['shell','ssh'],ports:{shell:47103,ssh:47100,rdp:47101,desk:47102},pc:{windows:true,claude:'',pcs:[]}},{public:'CCC',fingerprint:'7777-8888-9999',name:'Z Flip7',own:'Galaxy Z Flip7',online:true,trusted:true,code:'260229',offers:['phone'],ports:{phone:47103}},{public:'BBB',fingerprint:'4444-5555-6666',name:'노트북',online:true,trusted:false,code:'120773',offers:[],ports:{}}],log:['연결됨']}),
+    'link.status':()=>q.includes('loggedout')?{installed:true,provider:'google',enabled:false,state:'로그인 안 됨',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',services:{ssh:22},relay:'wss://relay.example.com',devices:[],log:[]}:({installed:true,aliases:D.al||{},public:'ME',provider:'google',enabled:true,state:'연결됨',detail:'',email:'user@example.com',name:'집 PC',fingerprint:'a1b2-c3d4-e5f6',accept_incoming:!q.includes('noaccept'),refused:D.ref||[],files_only:D.fo||[],shares:clone(D.sh||[]),services:{ssh:22,shell:0},relay:'wss://relay.example.com',devices:[{public:'AAA',fingerprint:'1111-2222-3333',name:(D.al||{}).AAA||'회사 PC',own:'OFFICE-7',route:q.includes('blocked')?'none':'direct',route_why:q.includes('blocked')?'두 기기 사이의 공유기나 방화벽이 직접 연결을 막고 있습니다':'',online:true,trusted:true,code:'483920',offers:['shell','ssh'],ports:{shell:47103,ssh:47100,rdp:47101,desk:47102},pc:{windows:true,claude:'',pcs:[]}},{public:'CCC',fingerprint:'7777-8888-9999',name:'Z Flip7',own:'Galaxy Z Flip7',online:true,trusted:true,code:'260229',offers:['phone'],ports:{phone:47103}},{public:'BBB',fingerprint:'4444-5555-6666',name:'노트북',online:true,trusted:false,code:'120773',offers:[],ports:{}}],log:['연결됨']}),
     'tunnel.status':()=>({state:D.beh.tunnel?'연결됨':'꺼짐',error:'',target:D.beh.tunnel?'tun@example.com:22 → 127.0.0.1:'+(D.beh.tunnelPort||22022):null}),
     'pick.file':a=>/exe/.test(a.filter||'')?'C:\\Users\\user\\AppData\\Roaming\\npm\\claude.cmd':'C:\\Users\\user\\.ssh\\id_rsa',
     'pick.folder':()=>'C:\\Users\\user\\projects'
@@ -785,11 +784,11 @@ async function probe(){
   probing=true;try{const r=await call('hosts.probe',{names:l});S.on=Object.assign({},S.on,r.on);S.mach=r.machines;S.onAt=Date.now();if(S.tab==='hosts'&&!typing())render(true)}catch(e){S.onAt=Date.now()}
   probing=false;
 }
-const WAY={direct:'직접 연결',relay:'서버 경유'};
+const WAY={direct:'직접 연결',none:'직접 연결 안 됨'};
 function devState(d){return devOn(d)+(d.online&&d.trusted&&WAY[d.route]?' · '+WAY[d.route]:'')}
 function devOn(d){return d.me?(d.online?T_('on'):'계정에 연결되지 않음'):!d.trusted?T_('cut'):d.online?T_('on'):T_('off')}
 function devFacts(d,h){const m=(h&&(S.mach||{})[h.name]||{}).machine,L=S.lk||{};
-  return grp(T_('device'),card(kv(T_('kind'),d&&isMobile(d)?T_('mobile'):T_('pc'))+kv(T_('state'),d?devOn(d):T_('on'))+(d&&d.online&&d.trusted&&WAY[d.route]?row('연결 방식',d.route==='relay'?esc(d.route_why||''):'','<span class="val">'+WAY[d.route]+'</span>'):'')+kv(T_('ownName'),d?d.own||d.name:m||L.name||'이 PC')+(d&&d.code?kv(T_('code'),d.code):'')))}
+  return grp(T_('device'),card(kv(T_('kind'),d&&isMobile(d)?T_('mobile'):T_('pc'))+kv(T_('state'),d?devOn(d):T_('on'))+(d&&d.online&&d.trusted&&WAY[d.route]?row('연결 방식',d.route==='none'?esc(d.route_why||''):'','<span class="val">'+WAY[d.route]+'</span>'):'')+kv(T_('ownName'),d?d.own||d.name:m||L.name||'이 PC')+(d&&d.code?kv(T_('code'),d.code):'')))}
 function devAccess(d){const L=S.lk||{};if(!d.trusted)return '';
   return grp(T_('access'),card(row((MAC?'이 Mac':'이 PC')+' 접속 허락',L.accept_incoming?Q('끄면 이 장치가 '+(MAC?'이 Mac':'이 PC')+'의 터미널과 파일을 쓰지 못합니다. 여기서 그 장치로 가는 것은 그대로 됩니다.'):'「권한」의 「원격 접속 받기」가 꺼져 있습니다',sw('admit" data-p="'+esc(d.public),L.accept_incoming&&!(L.refused||[]).includes(d.public),!L.accept_incoming))+
     (isMobile(d)?'':row('파일만 허용',Q('켜면 이 장치는 파일전송만 쓰고 터미널과 원격은 쓰지 못합니다.'),sw('fonly" data-p="'+esc(d.public),(L.files_only||[]).includes(d.public),!L.accept_incoming)))+
@@ -829,7 +828,6 @@ async function linkAct(el){
     else if(k==='fonly'&&d)S.lk=await call('link.files_only',{key:d.public,on:!(L.files_only||[]).includes(d.public)});
     else if(k==='shadd'){const p=await pick('pick.folder','열어 둘 폴더','');if(!p)return;S.lk=await call('link.share',{path:p,mode:'ro'})}
     else if(k==='shrw'||k==='shoff'){const s=L.shares[+el.dataset.i];if(k==='shoff'&&L.shares.length===1&&!await sure('모든 폴더를 열까요?','열어 둔 폴더가 하나도 없으면 같은 계정의 장치가 모든 폴더를 씁니다.','모두 열기'))return;S.lk=await call('link.share',{path:s.path,mode:k==='shoff'?'off':s.write?'ro':'rw'})}
-    else if(k==='rfiles')S.lk=await call('link.relay_files',{on:!L.relay_files});
     else if(k==='own')S.lkOwn=!S.lkOwn;
     else if(k==='accept'){if(!L.accept_incoming&&!await sure('원격 접속을 받을까요?','같은 계정의 기기가 암호 없이 이 PC의 터미널과 파일을 쓸 수 있습니다.','받기'))return;S.lk=await call('link.accept',{on:!L.accept_incoming})}
     else if(k==='svc')S.lk=await call('link.service',{name:'ssh',port:$('#lkssh').value.trim()});
@@ -943,7 +941,6 @@ function sharesPage(){
   const L=S.lk||{},l=L.shares||[];
   HELP.push(['열어 둘 폴더','폴더를 더하면 다른 장치의 파일전송에는 그 폴더만 보입니다. 터미널을 쓰는 장치는 명령으로 다른 폴더도 볼 수 있으니, 막으려면 그 장치의 「파일만 허용」을 켜세요.'],['포트','밖에 여는 포트는 없습니다. 같은 계정의 장치끼리 이은 암호화된 연결로만 주고받습니다.']);
   return grp('열어 둘 폴더',card((l.length?l.map((s,i)=>row(esc(s.name),esc(s.path),'<span class="val">'+(s.write?'읽기와 받기':'읽기만')+'</span>'+lkBtn('sec',s.write?'읽기만':'받기도 허용','shrw','data-i="'+i+'"')+lkBtn('sec','빼기','shoff','data-i="'+i+'"'))).join(''):row('모든 폴더','폴더를 더하면 그 폴더만 엽니다.','')))+'<div style="margin:-8px 0 14px">'+tx('폴더 추가…','lk','data-k="shadd"')+'</div>')+
-    grp('보낼 때',card(row('서버를 거쳐 파일 보내기','직접 연결이 안 될 때만 쓰며 느립니다. 꺼 두면 보내지 않고 까닭을 알립니다.',sw('rfiles',L.relay_files))))+
     (S.lkErr?'<div class="msg">'+esc(S.lkErr)+'</div>':'');
 }
 function sharePage(here){

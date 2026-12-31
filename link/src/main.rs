@@ -322,7 +322,6 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 "token-url" => s.token_url = v,
                 "name" => s.device_name = v,
                 "login-hint" => s.login_hint = v,
-                "relay-files" => s.relay_files = v == "on",
                 other => return Err(format!("모르는 항목: {other}")),
             }
             store.save_settings(&s)

@@ -272,7 +272,6 @@ pub fn status(data: &Path) -> Value {
     for k in ["shares", "files_only"] {
         v[k] = if s[k].is_array() { s[k].clone() } else { json!([]) };
     }
-    v["relay_files"] = json!(s["relay_files"] == true);
     v["installed"] = json!(installed);
     v["enabled"] = json!(on);
     v["log"] = json!(tail(&dir(data).join("link.log"), 12));
@@ -359,10 +358,6 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
         "link.share" => {
             let (path, mode) = (arg(args, "path"), arg(args, "mode"));
             cli(&["share", safe(&path)?, safe(&mode)?], None)?;
-            Ok(status(data))
-        }
-        "link.relay_files" => {
-            cli(&["set", "relay-files", if args["on"] == true { "on" } else { "off" }], None)?;
             Ok(status(data))
         }
         "link.accept" => {

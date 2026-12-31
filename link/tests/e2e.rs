@@ -238,6 +238,73 @@ async fn data_goes_straight_between_devices() {
     assert_eq!((x, y), (big.len(), big.len()));
 }
 
+/// 직접 잇지 못하는 상대와는 내용을 주고받지 않는다. 상대는 직접 연결을 모르는 이전 판을 흉내 낸다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_goes_through_the_relay() {
+    use claudy_link::noise;
+    use claudy_link::proto::{FromRelay, Join, ToRelay};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let net = net(MockOpts::default(), "mock-client").await;
+    let b = device(&net, "pc-b", "shin").await;
+    serve_on(&b, echo_server().await, true);
+    let old = new_store(&net, "old", "shin");
+    login(&old).await;
+    let (private, public) = old.device_key().unwrap();
+    let (p, rt) = (agent::provider(&old, &old.settings()), old.refresh_token().unwrap());
+    let token = tokio::task::spawn_blocking(move || oauth::refresh(&p, &rt).ok().unwrap().id_token).await.unwrap();
+    let url = |k: &str| format!("ws://{}/v1/{k}", net.relay);
+    let text = |v: String| Message::text(v);
+    let (mut ws, _) = tokio_tungstenite::connect_async(url("control")).await.unwrap();
+    let hello = ToRelay::Hello { v: claudy_link::PROTOCOL, token, public: public.clone(), name: "old".into(), offers: vec!["ssh".into()], keep: false };
+    ws.send(text(serde_json::to_string(&hello).unwrap())).await.unwrap();
+    // b 가 old 를 알아 스스로 믿을 때까지 기다린다
+    wait(&b.store, "old 가 보임", |s| s.devices.iter().any(|d| d.public == public && d.trusted)).await;
+    let port = free_port().await;
+    let mut peers = b.store.peers();
+    peers.peers[0].ports = BTreeMap::from([("ssh".to_string(), port)]);
+    b.store.save_peers(&peers).unwrap();
+    ws.send(text(serde_json::to_string(&ToRelay::Connect { rid: 7, to: b.public.clone() }).unwrap())).await.unwrap();
+    // 내가 건 통로에서는 ssh 를 청하고, b 가 건 통로에서는 직접 연결을 모른다고 답하며 다른 요청이 오는지 본다
+    let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel::<(bool, serde_json::Value)>();
+    let chan_url = url("chan");
+    tokio::spawn(async move {
+        while let Some(Ok(m)) = ws.next().await {
+            let Message::Text(t) = m else { continue };
+            let Ok(FromRelay::Chan { id, token, initiator, .. }) = serde_json::from_str(t.as_str()) else { continue };
+            let (tx, private, chan_url) = (tx.clone(), private.clone(), chan_url.clone());
+            tokio::spawn(async move {
+                let (mut d, _) = tokio_tungstenite::connect_async(chan_url).await.unwrap();
+                d.send(Message::text(serde_json::to_string(&Join { id, token }).unwrap())).await.unwrap();
+                let mut c = noise::handshake(d, initiator, &private).await.unwrap();
+                if initiator {
+                    c.send_ctrl(&serde_json::json!({ "open": "ssh" })).await.unwrap();
+                }
+                let v = c.recv_ctrl().await.unwrap_or_default();
+                if !initiator {
+                    let _ = c.send_ctrl(&serde_json::json!({ "ok": false, "err": "모르는 서비스" })).await;
+                }
+                let _ = tx.send((initiator, v));
+            });
+        }
+    });
+    assert_eq!(round_trip(port, b"secret").await, 0);
+    let st = wait(&b.store, "직접 잇지 못한 까닭", |s| s.devices.iter().any(|d| d.route == "none")).await;
+    assert!(st.devices.iter().any(|d| d.route_why.contains("이전 판")), "{st:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut n = (0, 0);
+    while let Ok((mine, v)) = asked.try_recv() {
+        if mine {
+            n.0 += 1;
+            assert!(v["ok"] == false && v["err"].as_str().unwrap().contains("서버를 거치는"), "{v}");
+        } else {
+            n.1 += 1;
+            assert_eq!(v["open"], "direct", "주소 교환 말고는 서버로 보내지 않는다");
+        }
+    }
+    assert!(n.0 == 1 && n.1 > 0, "{n:?}");
+}
+
 /// 로그인만 하면 승인 없이 양쪽으로 오간다. 끊은 기기와 꺼 둔 받기는 그대로 막힌다
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn login_connects_devices_until_cut() {

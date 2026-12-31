@@ -34,11 +34,13 @@ pub struct Direct {
     cert: CertificateDer<'static>,
     key: Vec<u8>,
     conns: Mutex<HashMap<String, Vec<Connection>>>,
-    /// 다시 해 볼 때와 까닭
-    failed: Mutex<HashMap<String, (Instant, String)>>,
+    /// 다시 해 볼 때, 까닭, 실패한 때
+    failed: Mutex<HashMap<String, (Instant, String, Instant)>>,
     /// 한 기기에는 한 번에 하나만 건다
     busy: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stun: bool,
+    /// 이어졌거나 잇지 못했음을 알린다
+    pub news: tokio::sync::Notify,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -48,7 +50,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Direct {
     pub fn new(stun: bool) -> Result<Arc<Self>, String> {
         let c = rcgen::generate_simple_self_signed(vec!["claudy".to_string()]).map_err(|e| format!("인증서를 만들지 못했습니다: {e}"))?;
-        Ok(Arc::new(Direct { cert: c.cert.der().clone(), key: c.signing_key.serialize_der(), conns: Default::default(), failed: Default::default(), busy: Default::default(), stun }))
+        Ok(Arc::new(Direct { cert: c.cert.der().clone(), key: c.signing_key.serialize_der(), conns: Default::default(), failed: Default::default(), busy: Default::default(), stun, news: Default::default() }))
     }
 
     /// 지금 이어져 있는 직접 연결
@@ -75,12 +77,17 @@ impl Direct {
     }
 
     pub fn fail(&self, peer: &str, why: &str) {
-        lock(&self.failed).insert(peer.into(), (Instant::now() + REST, why.into()));
+        lock(&self.failed).insert(peer.into(), (Instant::now() + REST, why.into(), Instant::now()));
     }
 
     /// 상대가 답하지 않았다. 길이 막힌 것이 아니므로 곧 다시 해 본다
     pub fn pause(&self, peer: &str) {
-        lock(&self.failed).insert(peer.into(), (Instant::now() + Duration::from_secs(3), String::new()));
+        lock(&self.failed).insert(peer.into(), (Instant::now() + Duration::from_secs(3), String::new(), Instant::now()));
+    }
+
+    /// 마지막 실패가 그때보다 앞인가
+    pub fn before(&self, peer: &str, t: Instant) -> bool {
+        lock(&self.failed).get(peer).is_none_or(|f| f.2 < t)
     }
 
     pub fn turn(&self, peer: &str) -> Arc<tokio::sync::Mutex<()>> {

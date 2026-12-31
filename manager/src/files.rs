@@ -92,7 +92,7 @@ pub(crate) fn conn_args(h: &Host, o: &HostOpts, port: &str) -> Vec<String> {
 fn reason(h: &Host, err: &str) -> String {
     let l = err.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Connection closed") && !l.starts_with("Warning: Permanently")).last().unwrap_or("");
     if l.contains("subsystem request failed") && h.link().is_some() {
-        return "두 장치를 직접 잇지 못해 파일을 보내지 않았습니다. 느려도 서버를 거쳐 보내려면 「권한」의 「파일전송」에서 켜세요".into();
+        return "상대 기기의 Claudy 가 파일전송을 열지 않았습니다. 새 판으로 바꾸고 다시 접속하세요".into();
     }
     if l.contains("Permission denied (") {
         return "서버가 열쇠를 받지 않았습니다. PC의 「비밀번호로 키 등록」 을 먼저 하세요".into();
