@@ -196,6 +196,7 @@ pub fn status(data: &Path) -> Value {
     }
     // 별명은 로그인하지 않아도 이 PC 에서 쓴다
     v["aliases"] = std::fs::read_to_string(dir(data).join("aliases.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|a| a["names"].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    v["refused"] = std::fs::read_to_string(dir(data).join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|s| s["refused"].clone()).filter(Value::is_array).unwrap_or_else(|| json!([]));
     v["installed"] = json!(installed);
     v["enabled"] = json!(on);
     v["log"] = json!(tail(&dir(data).join("link.log"), 12));
@@ -266,6 +267,11 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
         "link.approve" | "link.remove" | "link.forget" => {
             let key = arg(args, "key");
             cli(&[&cmd[5..], safe(&key)?], None)?;
+            Ok(status(data))
+        }
+        "link.admit" => {
+            let key = arg(args, "key");
+            cli(&["admit", safe(&key)?, if args["on"] == true { "on" } else { "off" }], None)?;
             Ok(status(data))
         }
         "link.accept" => {

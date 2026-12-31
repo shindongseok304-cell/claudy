@@ -43,24 +43,37 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod version_tests {
-    /// 메뉴와 모드의 이름은 shared/words.json 하나로 정한다. 어느 한 판만 바뀌면 여기서 걸린다
+    /// 메뉴와 모드의 이름, 아이콘, 색, 공통 낱말은 shared/ui.json 하나로 정한다. PC 판과 Android 판은 그 파일을 읽는다
     #[test]
-    fn every_edition_uses_the_same_words() {
+    fn every_edition_reads_the_same_ui() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let read = |p: &str| std::fs::read_to_string(root.join(p)).ok();
-        let w: serde_json::Value = serde_json::from_str(&read("shared/words.json").unwrap()).unwrap();
-        let list = |k: &str| w[k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let w: serde_json::Value = serde_json::from_str(&read("shared/ui.json").unwrap()).unwrap();
+        let all = |k: &str, f: &str| w[k].as_array().unwrap().iter().map(|x| x[f].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        for i in all("menu", "icon").iter().chain(&all("modes", "icon")) {
+            assert!(w["icons"][i].is_string(), "아이콘 {i}");
+        }
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&w["colors"]["light"]), keys(&w["colors"]["dark"]));
+        let pc = read("manager/ui/index.html").unwrap();
+        assert!(pc.contains("src=\"ui.js\"") && pc.contains("UI.menu") && pc.contains("UI.modes"));
+        // 화면이 부르는 낱말은 모두 파일에 있어야 한다
+        let words = |text: &str, call: &str, end: char| text.split(call).skip(1).filter_map(|s| s.split(end).next().map(String::from)).filter(|k| k.chars().all(|c| c.is_ascii_alphabetic())).collect::<Vec<_>>();
+        for k in words(&pc, "T_('", '\'') {
+            assert!(w["text"][&k].is_string(), "index.html: {k}");
+        }
         // 휴대기기판은 비공개 저장소에만 있다
-        let android = "mobile/android/app/src/main/java/com/genealogypost/claudy/MainActivity.kt";
-        for (file, from, to) in [("manager/ui/index.html", "const CATS=", "];"), ("mobile/ios/Claudy/App.swift", "enum Tab", "var id"), (android, "enum class Tab", "\n}")] {
-            let Some(text) = read(file) else { assert!(file.starts_with("mobile/")); continue };
-            let part = &text[text.find(from).unwrap()..];
-            let part = &part[..part.find(to).unwrap()];
-            let at: Vec<_> = list("menu").iter().map(|m| part.find(&format!("\"{m}\"")).or_else(|| part.find(&format!("'{m}'"))).unwrap_or_else(|| panic!("{file}: 메뉴 {m}"))).collect();
-            assert!(at.is_sorted(), "{file}: 메뉴 차례");
-            for m in list("modes") {
-                assert!(text.contains(&format!("\"{m}\"")) || text.contains(&format!("'{m}'")), "{file}: 모드 {m}");
+        let dir = root.join("mobile/android/app/src/main/java/com/genealogypost/claudy");
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            for k in words(&std::fs::read_to_string(f.path()).unwrap(), "Ui.t(\"", '"') {
+                assert!(w["text"][&k].is_string(), "{:?}: {k}", f.path());
             }
+        }
+        // iOS 판은 SF 기호를 쓰므로 이름과 차례만 대조한다
+        if let Some(t) = read("mobile/ios/Claudy/App.swift") {
+            let part = &t[t.find("enum Tab").unwrap()..];
+            let at: Vec<_> = all("menu", "name").iter().map(|m| part.find(&format!("\"{m}\"")).unwrap_or_else(|| panic!("iOS 메뉴 {m}"))).collect();
+            assert!(at.is_sorted(), "iOS 메뉴 차례");
         }
         if let (Some(k), Some(x)) = (read("mobile/android/app/build.gradle.kts"), read("mobile/ios/Claudy.xcodeproj/project.pbxproj")) {
             assert!(k.lines().any(|l| l.trim().starts_with("versionName = ") && l.contains(&format!("\"{}\"", super::VERSION))));

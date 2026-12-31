@@ -241,6 +241,17 @@ async fn login_connects_devices_until_cut() {
     assert_eq!(round_trip(a_to_b, b"closed").await, 0);
     serve_on(&b, eb, true);
     assert_eq!(round_trip(a_to_b, b"open now").await, 8);
+    // 한 기기만 막는다. 막은 쪽에서 그 기기로 가는 것은 그대로 된다
+    let mut s = b.store.settings();
+    s.refused.insert(a.public.clone());
+    b.store.save_settings(&s).unwrap();
+    assert_eq!(round_trip(a_to_b, b"refused").await, 0);
+    assert_eq!(round_trip(b_to_a, b"still mine").await, 10);
+    serve_on(&b, eb, true);
+    assert_eq!(round_trip(a_to_b, b"stays shut").await, 0);
+    s.refused.clear();
+    b.store.save_settings(&s).unwrap();
+    assert_eq!(round_trip(a_to_b, b"admitted").await, 8);
     // 허용하지 않은 서비스는 거절한다(b 는 ssh 만 내준다)
     let rdp = free_port().await;
     let mut peers = a.store.peers();

@@ -425,25 +425,68 @@ fn parse_date(args: &Value) -> NaiveDate {
 
 const LOG_LIMIT: usize = 500;
 
+fn link_log(st: &AppState) -> String {
+    fs::read(st.dd.dir.join("link").join("link.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+fn log_row(l: logs::LogLine) -> Value {
+    json!({"t": l.time, "tool": l.tool, "host": l.host, "code": l.exit_code, "dur": l.duration_ms, "cmd": l.text, "denied": l.denied, "sid": l.sid, "s": l.start, "e": l.end, "in": l.incoming})
+}
+
 fn cmd_logs_day(st: &AppState, args: &Value) -> Result<Value, String> {
-    let date = parse_date(args);
-    let query = arg_str(args, "query");
-    let path = logs::file_for(&st.dd.logs_dir(), date);
-    let Some(raw) = logs::read_raw(&path) else {
-        return Ok(json!({"exists": false, "rows": [], "total": 0, "truncated": false}));
-    };
-    // 최근 기록이 위로 오도록 거꾸로 훑는다
-    let all: Vec<logs::LogLine> =
-        raw.iter().rev().filter(|r| logs::matches(r, &query)).filter_map(|r| logs::parse_line(r)).collect();
+    let all = logs::day(&st.dd.logs_dir(), &link_log(st), parse_date(args), &arg_str(args, "query"));
     let total = all.len();
-    let rows: Vec<Value> = all
-        .into_iter()
-        .take(LOG_LIMIT)
-        .map(|l| {
-            json!({"t": l.time, "tool": l.tool, "host": l.host, "code": l.exit_code, "dur": l.duration_ms, "cmd": l.text, "denied": l.denied, "sid": l.sid, "s": l.start, "e": l.end})
-        })
-        .collect();
-    Ok(json!({"exists": true, "rows": rows, "total": total, "truncated": total > LOG_LIMIT}))
+    let rows: Vec<Value> = all.into_iter().take(LOG_LIMIT).map(log_row).collect();
+    Ok(json!({"exists": total > 0, "rows": rows, "total": total, "truncated": total > LOG_LIMIT}))
+}
+
+/// 날마다의 건수와 실패, 시각마다의 건수와 실패. 달력이 쓴다
+fn cmd_logs_range(st: &AppState, args: &Value) -> Result<Value, String> {
+    let date = |k: &str| NaiveDate::parse_from_str(&arg_str(args, k), "%Y-%m-%d").map_err(|_| "날짜가 올바르지 않습니다".to_string());
+    let (from, to) = (date("from")?, date("to")?);
+    let link = link_log(st);
+    let mut out = serde_json::Map::new();
+    for d in from.iter_days().take_while(|d| *d <= to).take(62) {
+        let mut hours = std::collections::BTreeMap::<u32, [u32; 2]>::new();
+        let (mut n, mut bad) = (0u32, 0u32);
+        for l in logs::day(&st.dd.logs_dir(), &link, d, "").iter().filter(|l| l.counts()) {
+            let h = hours.entry(l.time.get(..2).and_then(|h| h.parse().ok()).unwrap_or(0)).or_default();
+            let b = l.failed() as u32;
+            (n, bad, h[0], h[1]) = (n + 1, bad + b, h[0] + 1, h[1] + b);
+        }
+        if n > 0 {
+            out.insert(d.to_string(), json!({"n": n, "bad": bad, "h": hours}));
+        }
+    }
+    Ok(json!({"days": out}))
+}
+
+/// 날짜를 가리지 않고 최근 것부터
+fn cmd_logs_recent(st: &AppState, args: &Value) -> Result<Value, String> {
+    let (link, query, dir) = (link_log(st), arg_str(args, "query"), st.dd.logs_dir());
+    let mut rows = Vec::new();
+    for d in logs::days(&dir, &link) {
+        for l in logs::day(&dir, &link, d, &query) {
+            let mut v = log_row(l);
+            v["d"] = json!(d.to_string());
+            rows.push(v);
+        }
+        if rows.len() > LOG_LIMIT {
+            break;
+        }
+    }
+    let more = rows.len() > LOG_LIMIT;
+    rows.truncate(LOG_LIMIT);
+    Ok(json!({"exists": !rows.is_empty(), "total": rows.len(), "rows": rows, "truncated": more}))
+}
+
+/// 이 PC 에 남은 접속 기록을 지운다
+fn cmd_logs_clear(st: &AppState) -> Result<Value, String> {
+    for d in logs::days(&st.dd.logs_dir(), "") {
+        fs::remove_file(logs::file_for(&st.dd.logs_dir(), d)).map_err(|e| format!("지우지 못했습니다: {e}"))?;
+    }
+    let _ = fs::remove_file(st.dd.dir.join("link").join("link.log"));
+    Ok(Value::Null)
 }
 
 fn cmd_jobs_list(st: &AppState) -> Result<Value, String> {
@@ -681,6 +724,9 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         "security.set" => cmd_security_set(&mut lock(st), args),
         "security.reset" => cmd_security_set(&mut lock(st), &json!({"list": []})),
         "logs.day" => cmd_logs_day(&lock(st), args),
+        "logs.range" => cmd_logs_range(&lock(st), args),
+        "logs.recent" => cmd_logs_recent(&lock(st), args),
+        "logs.clear" => cmd_logs_clear(&lock(st)),
         "jobs.list" => cmd_jobs_list(&lock(st)),
         "jobs.log" => cmd_jobs_log(&lock(st), args),
         "app.touch" => {
@@ -780,8 +826,10 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             };
             // 호스트 설정을 고친 뒤 처음 여는 경우가 있어 프로필을 다시 만든다
             crate::terminal::apply(&dir, &crate::terminal::load(&dir), &hosts)?;
-            crate::terminal::open(&dir, &h, args.get("claude").and_then(Value::as_bool) == Some(true))?;
-            Ok(json!({"ok": true}))
+            let claude = args.get("claude").and_then(Value::as_bool) == Some(true);
+            let r = crate::terminal::open(&dir, &h, claude);
+            logs::append(&dir.join("logs"), if claude { "terminal_claude" } else { "terminal" }, &h.name, r.is_ok());
+            r.map(|_| json!({"ok": true}))
         }
         c if c.starts_with("files.") => {
             let (h, dir) = {
@@ -790,7 +838,13 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
                 (h, s.dd.dir.clone())
             };
             let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
-            crate::files::dispatch(c, h, o, args)
+            let host = h.as_ref().map(|h| h.name.clone()).unwrap_or_default();
+            let r = crate::files::dispatch(c, h, o, args);
+            // 같은 이름이 있어 되묻는 중이면 아직 보낸 것이 아니다
+            if c == "files.start" && !matches!(&r, Ok(v) if v["started"] == false) {
+                logs::append(&dir.join("logs"), "files", &host, r.is_ok());
+            }
+            r
         }
         c if c.starts_with("remote.") => {
             let (h, r, dir) = {
@@ -798,7 +852,12 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
                 (if c == "remote.open" { Some(pick_host(&s, args)?) } else { None }, s.remote.clone(), s.dd.dir.clone())
             };
             let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
-            crate::remote::dispatch(&r, &dir, c, h, o, args)
+            let host = h.as_ref().map(|h| h.name.clone());
+            let v = crate::remote::dispatch(&r, &dir, c, h, o, args);
+            if let Some(n) = host {
+                logs::append(&dir.join("logs"), "remote", &n, v.is_ok());
+            }
+            v
         }
         "terminal.fetch" => {
             let dir = lock(st).dd.dir.clone();
@@ -1040,6 +1099,17 @@ mod tests {
         let q = ok(&st, "logs.day", json!({"date": "2026-11-06", "query": "HELLO"}));
         assert_eq!(q["rows"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&st, "logs.day", json!({"date": "2026-11-05"}))["exists"], false);
+        fs::create_dir_all(d.join("link")).unwrap();
+        let at = NaiveDate::from_ymd_opt(2026, 11, 7).unwrap().and_hms_opt(9, 0, 0).unwrap().and_local_timezone(Local).unwrap().timestamp();
+        fs::write(d.join("link").join("link.log"), format!("{at} 들어옴 시작 폰 (5189-d7c2-6b53) shell\n")).unwrap();
+        let r = ok(&st, "logs.range", json!({"from": "2026-11-01", "to": "2026-11-30"}));
+        assert_eq!((&r["days"]["2026-11-06"]["n"], &r["days"]["2026-11-06"]["bad"]), (&json!(2), &json!(1)));
+        assert_eq!(r["days"]["2026-11-07"]["h"]["9"], json!([1, 0]));
+        let all = ok(&st, "logs.recent", json!({}));
+        assert_eq!((&all["rows"][0]["host"], &all["rows"][0]["in"], &all["rows"][0]["d"]), (&json!("폰"), &json!(true), &json!("2026-11-07")));
+        assert_eq!(all["rows"].as_array().unwrap().len(), 3);
+        ok(&st, "logs.clear", json!({}));
+        assert_eq!(ok(&st, "logs.recent", json!({}))["exists"], false);
 
         fs::write(d.join("jobs").join("abc.json"), "{\"host\":\"pi\",\"kind\":\"claude\",\"started_at\":\"2026-11-06T01:02:03+09:00\",\"finished\":true,\"exit_code\":2}").unwrap();
         fs::write(d.join("jobs").join("abc.log"), "l1\nl2\n").unwrap();

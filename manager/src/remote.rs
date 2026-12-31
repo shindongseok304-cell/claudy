@@ -465,7 +465,7 @@ struct Target {
 fn read_target(h: &Host, o: &HostOpts) -> Result<Target, String> {
     match crate::files::read_small(h, o, REMOTE_STATUS)? {
         Some(t) => parse_target(&t),
-        None => Err(format!("「{}」 에서 화면 내주기가 꺼져 있습니다. 그 PC 의 Claudy 「모드」 화면에서 켜세요", h.name)),
+        None => Err(format!("「{}」 에서 화면 내주기가 꺼져 있습니다. 그 PC 의 Claudy 「권한」 화면에서 켜세요", h.name)),
     }
 }
 

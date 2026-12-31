@@ -21,6 +21,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
   alias <별명> <열쇠>…     별명을 붙인다. 열쇠는 기기 공개 키나 pc:컴퓨터 이름. 별명이 빈 글이면 지운다
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
+  admit <기기> on|off       그 기기만 이 PC 로 들어오지 못하게 막거나 다시 허락
   service <이름> <포트|off> 받을 때 내줄 서비스(shell, ssh, rdp, desk)
   dial <공개 키> [PC 이름]  승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다(ssh 의 ProxyCommand)
   prepare                  쓸 수 있는 로그인 서비스를 확인한다
@@ -247,6 +248,25 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             store.save_settings(&s)?;
             store.log(&format!("원격 접속 받기 {}", if s.accept_incoming { "켬" } else { "끔" }));
             println!("원격 접속 받기를 {}.", if s.accept_incoming { "켰습니다" } else { "껐습니다" });
+            Ok(())
+        }
+        // 이 장치가 이 PC 로 들어오는 것을 허락하거나 막는다
+        "admit" => {
+            let d = pick(&read_status(&store).devices, &arg(1))?;
+            let on = match arg(2).as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("admit <기기> on 또는 off".into()),
+            };
+            let mut s = store.settings();
+            if on {
+                s.refused.remove(&d.public);
+            } else {
+                s.refused.insert(d.public.clone());
+            }
+            store.save_settings(&s)?;
+            store.log(&format!("접속 허락 {} {}", if on { "켬" } else { "끔" }, d.name));
+            println!("{} 의 접속을 {}.", d.name, if on { "허락했습니다" } else { "막았습니다" });
             Ok(())
         }
         "dial" => agent::dial(&store, &arg(1), &arg(2)).await,

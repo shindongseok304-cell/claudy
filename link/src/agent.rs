@@ -864,6 +864,11 @@ async fn incoming(ctx: Arc<Ctx>, ch: ChanInfo, claimed: String) {
             chan.close().await;
             return Err(format!("{} 의 요청을 거절(받기 꺼짐)", peer.name));
         }
+        if s.refused.contains(&peer.public) {
+            let _ = chan.send_ctrl(&refuse("받는 PC 가 이 장치의 접속을 허락하지 않았습니다")).await;
+            chan.close().await;
+            return Err(format!("{} 의 요청을 거절(접속 허락 꺼짐)", peer.name));
+        }
         let port = s.services.get(&service).copied().filter(|_| SERVICES.contains(&service.as_str()));
         #[cfg(feature = "shell")]
         if service == crate::store::SHELL && port.is_some() {
@@ -892,7 +897,7 @@ async fn incoming(ctx: Arc<Ctx>, ch: ChanInfo, claimed: String) {
             ctx.store.log(&format!("들어옴 시작 {} ({}) {service}", peer.name, util::fingerprint(&peer.public)));
             let allowed = || {
                 let s = ctx.store.settings();
-                s.accept_incoming && s.services.contains_key(crate::store::SHELL) && ctx.store.peers().trusted(&peer.public)
+                s.accept_incoming && !s.refused.contains(&peer.public) && s.services.contains_key(crate::store::SHELL) && ctx.store.peers().trusted(&peer.public)
             };
             let (near, far) = tokio::io::duplex(256 * 1024);
             // 어느 쪽이 먼저 끝나도 통로를 닫는다

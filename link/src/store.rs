@@ -83,6 +83,9 @@ pub struct Settings {
     /// 받기를 사용자가 직접 켜거나 껐다. 그 뒤로는 로그인이 받기를 바꾸지 않는다
     #[serde(default)]
     pub accept_chosen: bool,
+    /// 이 PC 로 들어오지 못하게 한 기기. 이 PC 에서 그 기기로 가는 것은 그대로 된다
+    #[serde(default)]
+    pub refused: std::collections::BTreeSet<String>,
     /// 받을 때 내줄 서비스와 이 PC 의 포트(127.0.0.1 만)
     #[serde(default = "default_services")]
     pub services: BTreeMap<String, u16>,
@@ -105,6 +108,7 @@ impl Default for Settings {
             auth_url: String::new(),
             token_url: String::new(),
             accept_incoming: false,
+            refused: Default::default(),
             accept_chosen: false,
             services: default_services(),
             device_name: String::new(),
