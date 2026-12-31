@@ -174,11 +174,46 @@ fn cli(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
 
 /// 실행기 프로세스. 설정 앱이 떠 있는 동안 유지한다
 #[derive(Clone, Default)]
-pub struct Agent(Arc<Mutex<Option<Child>>>);
+pub struct Agent(Arc<Mutex<Option<Child>>>, Arc<Mutex<Again>>);
+
+/// 죽은 실행기를 다시 띄울 때. 백신이 막는 PC 에서 알림이 쏟아지지 않게 곧 죽으면 갈수록 뜸하게 띄운다
+#[derive(Default)]
+struct Again {
+    started: Option<std::time::Instant>,
+    /// 띄운 지 1분 안에 죽은 횟수
+    short: u32,
+}
+
+impl Again {
+    /// 죽은 것을 본 뒤 지금 다시 띄워도 되는지. 3초, 6초, 12초 … 로 늘어나 10분에서 멈춘다
+    fn due(&self, now: std::time::Instant) -> bool {
+        self.started.is_none_or(|t| now.duration_since(t).as_secs() >= (3u64 << self.short.min(8)).min(600))
+    }
+    fn start(&mut self, now: std::time::Instant) {
+        let quick = self.started.is_some_and(|t| now.duration_since(t).as_secs() < 60 + (3u64 << self.short.min(8)).min(600));
+        self.short = if quick { self.short + 1 } else { 0 };
+        self.started = Some(now);
+    }
+}
 
 impl Agent {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 앱이 켜져 있는 동안 되풀이해 부른다. 죽었으면 다시 띄운다
+    pub fn keep(&self, data: &Path) {
+        let now = std::time::Instant::now();
+        let dead = !self.lock().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if !dead || !enabled(data) {
+            return;
+        }
+        let mut a = self.1.lock().unwrap_or_else(|p| p.into_inner());
+        if a.due(now) {
+            a.start(now);
+            drop(a);
+            self.apply(data);
+        }
     }
 
     /// 켜 두어야 하면 띄우고(죽었으면 다시), 아니면 끈다
@@ -442,6 +477,25 @@ mod tests {
         assert!(hosts.len() == 4 && hosts[3].synced(), "뒤에 들어온 장치는 동기화 리스트다");
         assert!(!split(&d, &dev, &mut hosts, &seen, &json!({})));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_blocked_agent_is_not_restarted_in_a_storm() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let (mut a, mut n) = (Again::default(), 0);
+        // 띄우자마자 죽는 채로 한 시간
+        for s in (0..3600).step_by(3) {
+            if a.due(at(s)) {
+                a.start(at(s));
+                n += 1;
+            }
+        }
+        assert!((8..=16).contains(&n), "{n}");
+        // 오래 잘 돌다 죽으면 바로 다시 띄운다
+        assert!(a.due(at(9000)));
+        a.start(at(9000));
+        assert_eq!(a.short, 0);
     }
 
     #[test]

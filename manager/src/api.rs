@@ -993,7 +993,7 @@ pub fn spawn_link_hosts(st: Shared) {
                 let s = lock(&st);
                 (s.link.clone(), s.dd.dir.clone())
             };
-            agent.apply(&dir);
+            agent.keep(&dir);
             let devices = crate::link::status(&dir)["devices"].take();
             if devices != last {
                 sync_link_hosts(&st, &devices);
