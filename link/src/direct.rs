@@ -6,13 +6,14 @@
 //!
 //! 이어진 뒤에는 새 통로도 이 연결 안에서 열리므로 중개 서버에 아무것도 보내지 않는다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use quinn::rustls;
 use quinn::{Connection, Endpoint, EndpointConfig, TransportConfig};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use serde_json::{Value, json};
 
@@ -21,6 +22,10 @@ use crate::util;
 
 /// 직접 연결을 청하는 요청 이름
 pub const SERVICE: &str = "direct";
+/// 직접 잇지 못하는 두 기기 사이를 이어 달라고, 둘 다와 이어진 내 다른 기기에 청하는 이름
+pub const HOP: &str = "hop";
+/// 그 기기가 끝의 기기에 거는 이름
+pub const HOPPED: &str = "hopped";
 /// 자기의 바깥 주소를 알려 주는 공개 STUN 서버. 주소를 묻는 것 말고는 아무것도 보내지 않는다
 const STUN: [(&str, u16); 2] = [("stun.l.google.com", 19302), ("stun.cloudflare.com", 3478)];
 const PUNCH: &[u8] = b"claudy";
@@ -31,6 +36,8 @@ const NEAR: u32 = 5;
 pub use quinn::Connection as Link;
 
 const WAIT: Duration = Duration::from_secs(8);
+/// 직접 거는 일이 이만큼 걸리면 내 다른 기기를 거쳐 가는 길도 함께 알아본다
+pub const SLOW: Duration = Duration::from_millis(2500);
 /// 실패한 뒤 다시 해 보기까지
 const REST: Duration = Duration::from_secs(60);
 
@@ -43,6 +50,8 @@ pub struct Direct {
     /// 한 기기에는 한 번에 하나만 건다
     busy: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     stun: bool,
+    /// 양자내성 키 교환으로 건 연결의 번호
+    strong: Mutex<HashSet<usize>>,
     /// 이어졌거나 잇지 못했음을 알린다
     pub news: tokio::sync::Notify,
 }
@@ -53,10 +62,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Direct {
     pub fn new(stun: bool) -> Result<Arc<Self>, String> {
-        let c = rcgen::generate_simple_self_signed(vec!["claudy".to_string()]).map_err(|e| format!("인증서를 만들지 못했습니다: {e}"))?;
-        Ok(Arc::new(Direct { cert: c.cert.der().clone(), key: c.signing_key.serialize_der(), conns: Default::default(), failed: Default::default(), busy: Default::default(), stun, news: Default::default() }))
+        let bad = |e: rcgen::Error| format!("인증서를 만들지 못했습니다: {e}");
+        let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).map_err(bad)?;
+        let c = rcgen::CertificateParams::new(vec!["claudy".to_string()]).and_then(|p| p.self_signed(&k)).map_err(bad)?;
+        Ok(Arc::new(Direct { cert: c.der().clone(), key: k.serialize_der(), conns: Default::default(), failed: Default::default(), busy: Default::default(), stun, strong: Default::default(), news: Default::default() }))
     }
 
+    /// 지금 이어져 있는 기기들
+    pub fn all_live(&self) -> Vec<String> {
+        let l: Vec<String> = lock(&self.conns).keys().cloned().collect();
+        l.into_iter().filter(|p| self.live(p).is_some()).collect()
+    }
     /// 지금 이어져 있는 직접 연결
     pub fn live(&self, peer: &str) -> Option<Connection> {
         let mut l = lock(&self.conns);
@@ -140,9 +156,10 @@ impl Direct {
     /// 상대의 말을 받아 그 주소들에 한꺼번에 건다. 먼저 붙은 길을 쓴다
     pub async fn join(&self, sock: UdpSocket, reply: &Value) -> Result<Connection, String> {
         let (addrs, pin) = read(reply)?;
+        let strong = reply["pq"] == true;
         let _punch = punch(&sock, &addrs, Duration::ZERO)?;
         let mut ep = Endpoint::new(EndpointConfig::default(), None, sock, Arc::new(quinn::TokioRuntime)).map_err(|e| e.to_string())?;
-        ep.set_default_client_config(self.client(pin)?);
+        ep.set_default_client_config(self.client(pin, strong)?);
         let mut tries = tokio::task::JoinSet::new();
         // 첫 묶음이 길이 열리기 전에 사라질 수 있어 조금 뒤 다시 건다. 먼저 붙은 것만 쓴다
         for after in [0, 1500, 3500] {
@@ -162,11 +179,20 @@ impl Direct {
             }
             None
         };
-        tokio::time::timeout(WAIT, first).await.ok().flatten().ok_or_else(|| "두 기기 사이의 공유기나 방화벽이 직접 연결을 막고 있습니다".into())
+        let c = tokio::time::timeout(WAIT, first).await.ok().flatten().ok_or_else(|| "두 기기 사이의 공유기나 방화벽이 직접 연결을 막고 있습니다".to_string())?;
+        if strong {
+            lock(&self.strong).insert(c.stable_id());
+        }
+        Ok(c)
+    }
+
+    /// 양자내성 키 교환으로 이어졌나. 그때는 다른 키 교환을 목록에 두지 않으므로 이어졌다면 그것을 쓴 것이다
+    pub fn is_strong(&self, c: &Connection) -> bool {
+        lock(&self.strong).contains(&c.stable_id())
     }
 
     fn hello(&self, addrs: &[SocketAddr]) -> Value {
-        json!({ "open": SERVICE, "ok": true, "addrs": addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "cert": util::b64(&util::sha256(&[&self.cert])) })
+        json!({ "open": SERVICE, "ok": true, "addrs": addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "cert": util::b64(&util::sha256(&[&self.cert])), "pq": true })
     }
 
     /// 상대가 걸어온 연결이 생길 때까지 기다린다
@@ -248,6 +274,7 @@ impl Direct {
     /// 상대가 걸어올 문. 상대에게 먼저 보내 길을 만들어 둔다
     pub fn listen(&self, sock: UdpSocket, req: &Value) -> Result<(Endpoint, Punch), String> {
         let (addrs, pin) = read(req)?;
+        let strong = req["pq"] == true;
         // 상대의 공유기는 아직 보낸 적 없는 곳에서 먼저 온 것을 받으면 그 주소로 나가는 문의 번호를 바꾸기도 한다.
         // 그래서 처음에는 내 공유기만 지나고 사라지게 보내고, 상대가 걸기 시작한 뒤에 멀리 보낸다
         let ttl = sock.ttl().map_err(|e| e.to_string())?;
@@ -258,32 +285,42 @@ impl Direct {
             sock.set_ttl(ttl).map_err(|e| e.to_string())?;
         }
         let p = punch(&sock, &addrs, Duration::from_millis(2000))?;
-        let ep = Endpoint::new(EndpointConfig::default(), Some(self.server(pin)?), sock, Arc::new(quinn::TokioRuntime)).map_err(|e| e.to_string())?;
+        let ep = Endpoint::new(EndpointConfig::default(), Some(self.server(pin, strong)?), sock, Arc::new(quinn::TokioRuntime)).map_err(|e| e.to_string())?;
         Ok((ep, p))
     }
 
-    fn client(&self, pin: Vec<u8>) -> Result<quinn::ClientConfig, String> {
-        let t = rustls::ClientConfig::builder_with_provider(ring())
+    fn client_tls(&self, pin: Vec<u8>, strong: bool) -> Result<rustls::ClientConfig, String> {
+        rustls::ClientConfig::builder_with_provider(crypto(strong))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| e.to_string())?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Pin(pin)))
             .with_client_auth_cert(vec![self.cert.clone()], self.key())
-            .map_err(|e| e.to_string())?;
-        let q = quinn::crypto::rustls::QuicClientConfig::try_from(t).map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    fn client(&self, pin: Vec<u8>, strong: bool) -> Result<quinn::ClientConfig, String> {
+        let t = self.client_tls(pin, strong)?;
+        let q = quinn::crypto::rustls::QuicClientConfig::with_initial(Arc::new(t), first()?).map_err(|e| e.to_string())?;
         let mut c = quinn::ClientConfig::new(Arc::new(q));
         c.transport_config(transport());
         Ok(c)
     }
 
-    fn server(&self, pin: Vec<u8>) -> Result<quinn::ServerConfig, String> {
-        let t = rustls::ServerConfig::builder_with_provider(ring())
+    fn server_tls(&self, pin: Vec<u8>, strong: bool) -> Result<rustls::ServerConfig, String> {
+        let mut t = rustls::ServerConfig::builder_with_provider(crypto(strong))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| e.to_string())?
             .with_client_cert_verifier(Arc::new(Pin(pin)))
             .with_single_cert(vec![self.cert.clone()], self.key())
             .map_err(|e| e.to_string())?;
-        let q = quinn::crypto::rustls::QuicServerConfig::try_from(t).map_err(|e| e.to_string())?;
+        t.ignore_client_order = true;
+        Ok(t)
+    }
+
+    fn server(&self, pin: Vec<u8>, strong: bool) -> Result<quinn::ServerConfig, String> {
+        let t = self.server_tls(pin, strong)?;
+        let q = quinn::crypto::rustls::QuicServerConfig::with_initial(Arc::new(t), first()?).map_err(|e| e.to_string())?;
         let mut c = quinn::ServerConfig::with_crypto(Arc::new(q));
         c.transport_config(transport());
         Ok(c)
@@ -298,6 +335,23 @@ impl Direct {
 pub async fn open(c: &Connection, peer: &str) -> Result<Channel, String> {
     let (s, r) = c.open_bi().await.map_err(|e| format!("직접 연결이 끊겼습니다: {e}"))?;
     Ok(Channel::direct(s, r, peer))
+}
+
+/// hop 과 이어진 연결 안에서 to 까지 간다. 암호는 to 와 직접 정하므로 hop 은 내용을 읽지 못한다
+pub async fn through(c: &Connection, hop: &str, to: &str, private: &[u8]) -> Result<Channel, String> {
+    let mut ch = open(c, hop).await?;
+    ch.send_ctrl(&json!({ "open": HOP, "to": to })).await?;
+    let a = ch.recv_ctrl().await?;
+    if a["ok"] != true {
+        ch.close().await;
+        return Err(a["err"].as_str().unwrap_or("거쳐 갈 기기가 거절했습니다").into());
+    }
+    let ch = ch.over(true, private).await?;
+    if ch.remote != to {
+        ch.close().await;
+        return Err("상대 기기의 열쇠가 알려진 것과 다릅니다. 연결하지 않았습니다".into());
+    }
+    Ok(ch)
 }
 
 /// 상대가 연 다음 통로. 연결이 끝나면 없다
@@ -339,10 +393,21 @@ fn transport() -> Arc<TransportConfig> {
     Arc::new(t)
 }
 
-/// 지문을 주고받은 뒤 한 번 쓰는 연결이라 ring 의 X25519 로 충분하다. russh 도 ring 을 쓴다
-#[allow(deprecated)]
-fn ring() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+/// 직접 연결의 암호. 내용은 AES-256-GCM 으로 보낸다.
+/// 키 교환은 양자컴퓨터로도 풀 수 없다고 보는 ML-KEM 과 타원곡선을 함께 쓴다(RFC 10024). 둘 가운데 하나가 깨져도 내용은 지켜진다.
+/// strong 이 아니면 상대가 이를 모르는 이전 판이다. 그 말은 서버가 바꿀 수 없는 통로로 받으므로 중간에서 낮출 수 없다
+fn crypto(strong: bool) -> Arc<CryptoProvider> {
+    let mut p = aws_lc_rs::default_provider();
+    // 뒤의 것은 QUIC 이 첫 인사에 쓰느라 있어야 한다. 양쪽 모두 앞의 것을 먼저 고르므로 내용에는 쓰이지 않는다
+    p.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384, aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256];
+    p.kx_groups = if strong { vec![aws_lc_rs::kx_group::SECP384R1MLKEM1024, aws_lc_rs::kx_group::X25519MLKEM768] } else { vec![aws_lc_rs::kx_group::X25519] };
+    Arc::new(p)
+}
+
+/// 첫 인사 묶음의 포장. QUIC 이 정한 것이라 고를 수 없고, 비밀은 담기지 않는다
+fn first() -> Result<rustls::quic::Suite, String> {
+    let s = aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256;
+    s.tls13().and_then(|s| s.quic_suite()).ok_or_else(|| "QUIC 암호를 쓰지 못합니다".into())
 }
 
 fn read(v: &Value) -> Result<(Vec<SocketAddr>, Vec<u8>), String> {
@@ -435,10 +500,10 @@ impl Pin {
         if util::sha256(&[c])[..] == self.0[..] { Ok(()) } else { Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure)) }
     }
     fn sig(m: &[u8], c: &CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(m, c, d, &ring().signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(m, c, d, &aws_lc_rs::default_provider().signature_verification_algorithms)
     }
     fn schemes() -> Vec<rustls::SignatureScheme> {
-        ring().signature_verification_algorithms.supported_schemes()
+        aws_lc_rs::default_provider().signature_verification_algorithms.supported_schemes()
     }
     fn old() -> rustls::Error {
         rustls::Error::General("TLS 1.3 만 씁니다".into())
@@ -498,14 +563,48 @@ mod tests {
     async fn only_pinned_certs_connect() {
         let (a, b, x) = (Direct::new(false).unwrap(), Direct::new(false).unwrap(), Direct::new(false).unwrap());
         let pin = |d: &Direct| util::sha256(&[&d.cert]).to_vec();
-        for (server_pin, client_pin, good) in [(pin(&b), pin(&a), true), (pin(&x), pin(&a), false), (pin(&b), pin(&x), false)] {
-            let s = Endpoint::server(a.server(server_pin).unwrap(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        for (server_pin, client_pin, server_strong, client_strong, good) in [
+            (pin(&b), pin(&a), true, true, true),
+            (pin(&b), pin(&a), false, false, true),
+            (pin(&x), pin(&a), true, true, false),
+            (pin(&b), pin(&x), true, true, false),
+            // 양쪽이 아는 높은 암호를 한쪽만 낮추면 붙지 않는다
+            (pin(&b), pin(&a), true, false, false),
+        ] {
+            let s = Endpoint::server(a.server(server_pin, server_strong).unwrap(), "127.0.0.1:0".parse().unwrap()).unwrap();
             let to = s.local_addr().unwrap();
             let got = tokio::spawn(async move { s.accept().await.unwrap().await.is_ok() });
             let mut c = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-            c.set_default_client_config(b.client(client_pin).unwrap());
+            c.set_default_client_config(b.client(client_pin, client_strong).unwrap());
             let _hold = c.connect(to, "claudy").unwrap().await;
             assert_eq!(got.await.unwrap(), good);
+        }
+    }
+
+    /// 새 판끼리는 ML-KEM-1024 와 AES-256 으로, 이전 판과는 X25519 와 AES-256 으로 정해진다
+    #[test]
+    fn strongest_cipher_is_chosen() {
+        use rustls::quic::{ClientConnection, Connection as Quic, KeyChange, ServerConnection, Version};
+        let (a, b) = (Direct::new(false).unwrap(), Direct::new(false).unwrap());
+        let pin = |d: &Direct| util::sha256(&[&d.cert]).to_vec();
+        for (strong, group) in [(true, rustls::NamedGroup::secp384r1MLKEM1024), (false, rustls::NamedGroup::X25519)] {
+            let c = ClientConnection::new(Arc::new(b.client_tls(pin(&a), strong).unwrap()), Version::V1, "claudy".try_into().unwrap(), vec![]).unwrap();
+            let s = ServerConnection::new(Arc::new(a.server_tls(pin(&b), strong).unwrap()), Version::V1, vec![]).unwrap();
+            let mut ends = [Quic::Client(c), Quic::Server(s)];
+            for i in 0..12 {
+                let mut out = Vec::new();
+                let _: Option<KeyChange> = ends[i % 2].write_hs(&mut out);
+                ends[(i + 1) % 2].read_hs(&out).unwrap();
+                let mut more = Vec::new();
+                while ends[i % 2].write_hs(&mut more).is_some() || !more.is_empty() {
+                    ends[(i + 1) % 2].read_hs(&std::mem::take(&mut more)).unwrap();
+                }
+            }
+            for e in &ends {
+                assert!(!e.is_handshaking());
+                assert_eq!(e.negotiated_cipher_suite().unwrap().suite(), rustls::CipherSuite::TLS13_AES_256_GCM_SHA384);
+                assert_eq!(e.negotiated_key_exchange_group().unwrap().name(), group);
+            }
         }
     }
 }

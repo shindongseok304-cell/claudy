@@ -87,7 +87,14 @@ if (Test-Path $mgr) {
   Get-Process ClaudyManager -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep 2
   if (Test-Path $curg) { Copy-Item -Force $curg (Join-Path $old 'ClaudyManager.exe') }
-  Copy-Item -Force $mgr $curg
+  # 백신이 끈 프로그램의 파일을 잠시 붙잡고 있으면 복사가 안 된다. 바뀐 것을 확인할 때까지 다시 한다
+  $want = (Get-FileHash $mgr).Hash
+  for ($i = 0; $i -lt 30; $i++) {
+    Copy-Item -Force $mgr $curg -ErrorAction SilentlyContinue
+    if ((Get-FileHash $curg -ErrorAction SilentlyContinue).Hash -eq $want) { break }
+    Start-Sleep 1
+  }
+  if ($i -ge 30) { L "설정 앱 파일이 잠겨 있어 바꾸지 못함. 이전 것을 다시 켬"; $result = 'locked' }
   $t0 = Get-Date
   StartMgr $curg
   L "설정 앱 교체 후 실행"

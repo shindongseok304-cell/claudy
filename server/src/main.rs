@@ -7,6 +7,8 @@ mod names;
 mod phone;
 mod queue;
 mod safety;
+#[path = "../../shared/sign.rs"]
+mod sign;
 mod util;
 
 use std::time::Duration;
@@ -1923,15 +1925,17 @@ fn feed_sha(feed: &serde_json::Value, ver: &str, file: &str) -> Result<String, S
     feed["releases"]
         .as_array()
         .and_then(|a| a.iter().find(|r| r["version"] == ver))
-        .and_then(|r| r["files"][file]["sha256"].as_str())
+        .map(|r| &r["files"][file])
+        .filter(|f| sign::good(&sign::KEY, ver, file, f))
+        .and_then(|f| f["sha256"].as_str())
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|s| s.to_ascii_lowercase())
-        .ok_or_else(|| format!("genealogypost 의 판 목록에 v{ver} {file} 이 없다. 확인할 수 없는 설치 파일은 받지 않는다"))
+        .ok_or_else(|| format!("genealogypost 의 판 목록에 v{ver} {file} 의 서명된 설치 파일이 없다. 확인할 수 없는 설치 파일은 받지 않는다"))
 }
 
 fn newest(feed: &serde_json::Value, file: &str) -> Option<String> {
     let key = |v: &str| v.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    feed["releases"].as_array()?.iter().filter(|r| r["files"][file].is_object()).filter_map(|r| r["version"].as_str()).max_by_key(|v| key(v)).map(String::from)
+    feed["releases"].as_array()?.iter().filter(|r| sign::good(&sign::KEY, r["version"].as_str().unwrap_or(""), file, &r["files"][file])).filter_map(|r| r["version"].as_str()).max_by_key(|v| key(v)).map(String::from)
 }
 
 /// 받을 판과 그 설치 파일의 SHA-256. latest 면 판 목록의 가장 새 판

@@ -18,6 +18,9 @@ cp ../link/target/release/claudy-link "$APP/Contents/MacOS/claudy-link"
 # 원격 화면을 내주고 보는 프로그램(GRC 포크)
 [[ ! -d ../grc ]] || cp ../grc/target/release/{grc-host,grc-viewer-gui} "$APP/Contents/MacOS/"
 
+# 다른 PC 의 원격 데스크톱을 여는 창(IronRDP 의 ironrdp-viewer). scripts/build_rdp.sh 가 만든다
+[[ ! -f ../dist/rdp/claudy-rdp ]] || cp ../dist/rdp/claudy-rdp "$APP/Contents/MacOS/"
+
 # 128픽셀 이상만 담은 파일이다. 16·32픽셀을 넣으면 macOS 27 이 회색 사각형 안에 가둬 보이므로 다시 만들지 않는다
 cp res/Claudy.icns "$APP/Contents/Resources/Claudy.icns"
 

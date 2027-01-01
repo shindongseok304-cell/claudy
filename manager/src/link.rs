@@ -401,7 +401,17 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
             }
             let port = dev["ports"]["rdp"].as_u64().ok_or("이 기기로 가는 원격 화면 통로가 없습니다")?;
             if !cfg!(windows) {
-                return Err(format!("이 운영체제에서는 원격 데스크톱 프로그램으로 127.0.0.1:{port} 에 직접 연결하세요"));
+                // mstsc 가 없는 컴퓨터에서는 함께 넣은 창 프로그램(IronRDP)으로 연다. 계정과 암호는 명령줄에 남지 않게 환경 변수로만 준다
+                let exe = crate::bundle::find("claudy-rdp", None).ok_or_else(|| format!("원격 데스크톱 프로그램으로 127.0.0.1:{port} 에 연결하세요"))?;
+                let (user, pw) = (arg(args, "user"), arg(args, "password"));
+                if user.is_empty() || pw.is_empty() {
+                    return Ok(json!({"ask": true}));
+                }
+                let mut c = Command::new(exe);
+                c.env("RDP_HOSTNAME", format!("127.0.0.1:{port}")).env("RDP_USERNAME", user).env("RDP_PASSWORD", pw);
+                let mut p = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("원격 데스크톱 연결을 열지 못했습니다: {e}"))?;
+                std::thread::spawn(move || p.wait());
+                return Ok(json!({"opened": true, "port": port}));
             }
             Command::new("mstsc.exe").arg(format!("/v:127.0.0.1:{port}")).spawn().map_err(|e| format!("원격 데스크톱 연결을 열지 못했습니다: {e}"))?;
             Ok(json!({"opened": true, "port": port}))

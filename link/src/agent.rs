@@ -270,6 +270,13 @@ pub static NOTIFY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// 바깥 주소를 STUN 으로 묻는다. 한 컴퓨터 안의 시험은 끈다
 pub static STUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// 시험에서 서로 직접 닿지 못하게 둘 기기의 짝
+#[doc(hidden)]
+pub static APART: std::sync::Mutex<Vec<[String; 2]>> = std::sync::Mutex::new(Vec::new());
+#[doc(hidden)]
+pub fn apart(a: &str, b: &str) -> bool {
+    APART.lock().is_ok_and(|l| l.iter().any(|p| p.iter().any(|x| x == a) && p.iter().any(|x| x == b)))
+}
 
 /// 기기 이름은 다른 기기가 정한 글이라 스크립트에 끼우지 않고 인자나 환경 변수로만 넘긴다
 fn notify(text: &str) {
@@ -880,7 +887,7 @@ async fn connect(ctx: &Arc<Ctx>, peer: &str, now: bool, back: bool) -> Result<qu
     ctx.direct.news.notify_one();
     match r {
         Ok(c) => {
-            ctx.store.log(&format!("직접 연결됨 {} {}", util::fingerprint(peer), c.remote_address()));
+            ctx.store.log(&format!("직접 연결됨 {} {} {}", util::fingerprint(peer), c.remote_address(), if ctx.direct.is_strong(&c) { "ML-KEM" } else { "X25519(이전 판)" }));
             tokio::spawn(serve(ctx.clone(), peer.to_string(), c.clone()));
             Ok(c)
         }
@@ -906,7 +913,18 @@ fn serve(ctx: Arc<Ctx>, peer: String, c: quinn::Connection) -> std::pin::Pin<Box
     })
 }
 
-/// 요청 하나를 직접 연결로 보낸다. 직접 잇지 못하면 중개 서버를 거치지 않고 까닭을 돌려준다
+/// 직접 잇지 못하는 기기에, 둘 다와 이어진 내 다른 기기를 거쳐 간다. 길이 없으면 None
+async fn hopped(ctx: &Arc<Ctx>, peer: &str, q: &serde_json::Value) -> Option<Result<(noise::Channel, serde_json::Value), String>> {
+    for h in ctx.direct.all_live().into_iter().filter(|h| h != peer) {
+        let Some(c) = ctx.direct.live(&h) else { continue };
+        if let Ok(ch) = direct::through(&c, &h, peer, &ctx.private).await {
+            return Some(ask(ch, q).await.map_err(|e| e.1));
+        }
+    }
+    None
+}
+
+/// 요청 하나를 직접 연결로 보낸다. 직접 잇지 못하면 내 다른 기기를 거치고, 중개 서버는 거치지 않는다
 async fn reach(ctx: &Arc<Ctx>, peer: &str, q: &serde_json::Value, now: bool) -> Result<(noise::Channel, serde_json::Value), String> {
     // 이어 둔 연결이 죽어 있으면 한 번 새로 잇는다
     for _ in 0..2 {
@@ -915,7 +933,23 @@ async fn reach(ctx: &Arc<Ctx>, peer: &str, q: &serde_json::Value, now: bool) -> 
             None => {
                 // 기다리다 그만두어도 잇는 일은 끝까지 한다
                 let (c2, p2) = (ctx.clone(), peer.to_string());
-                let r = tokio::spawn(async move { connect(&c2, &p2, now, false).await }).await.map_err(|e| e.to_string())?;
+                let mut dial = tokio::spawn(async move { connect(&c2, &p2, now, false).await });
+                let wait = if ctx.direct.resting(peer) { Duration::ZERO } else { direct::SLOW };
+                let around = async {
+                    tokio::time::sleep(wait).await;
+                    hopped(ctx, peer, q).await
+                };
+                let r = tokio::select! {
+                    r = &mut dial => match r.map_err(|e| e.to_string())? {
+                        Ok(c) => Ok(c),
+                        Err(e) => match hopped(ctx, peer, q).await {
+                            Some(r) => return r,
+                            None => Err(e),
+                        },
+                    },
+                    Some(r) = around => return r,
+                    else => Err("상대 기기가 답하지 않습니다".into()),
+                };
                 r.map_err(|e| format!("기기끼리 직접 연결하지 못해 접속하지 않았습니다. {e}"))?
             }
         };
@@ -946,6 +980,9 @@ async fn ask(mut chan: noise::Channel, q: &serde_json::Value) -> Result<(noise::
 
 /// 중개 서버를 거쳐 상대 기기에 종단간 암호화 통로를 연다
 async fn channel(ctx: &Ctx, peer: &str) -> Result<noise::Channel, String> {
+    if apart(&ctx.public, peer) {
+        return Err("두 기기 사이가 막혀 있습니다".into());
+    }
     let (rtx, rrx) = oneshot::channel();
     ctx.conn_tx.send((peer.to_string(), rtx)).map_err(|_| "실행기가 중개 서버에 붙어 있지 않습니다".to_string())?;
     let ch = tokio::time::timeout(Duration::from_secs(15), rrx)
@@ -989,7 +1026,7 @@ async fn request(ctx: &Arc<Ctx>, mut chan: noise::Channel) -> Result<(), String>
     let service = req.get("open").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let refuse = |why: &str| serde_json::json!({ "ok": false, "err": why });
     // 길만 마련한다. 그 길로 들어오는 요청은 아래에서 하나씩 다시 가린다
-    if service == direct::SERVICE && !chan.is_direct() && !s.refused.contains(&peer.public) {
+    if service == direct::SERVICE && !chan.is_direct() && !chan.hop && !s.refused.contains(&peer.public) {
         let (c2, p2, q2) = (ctx.clone(), peer.public.clone(), req.clone());
         tokio::spawn(async move {
             if c2.direct.unanswered(&p2, &q2).await {
@@ -1000,7 +1037,7 @@ async fn request(ctx: &Arc<Ctx>, mut chan: noise::Channel) -> Result<(), String>
         return ctx.direct.answer(&peer.public, chan, &req, |c| drop(tokio::spawn(serve(c2.clone(), p2.clone(), c)))).await;
     }
     // 내용은 중개 서버를 거쳐 받지 않는다
-    if !chan.is_direct() {
+    if !chan.is_direct() && !chan.hop {
         let _ = chan.send_ctrl(&refuse("서버를 거치는 접속은 받지 않습니다. 접속하는 기기의 Claudy 를 새 판으로 바꾸세요")).await;
         chan.close().await;
         return Err(format!("{} 의 요청을 거절(서버 경유)", peer.name));
@@ -1014,6 +1051,57 @@ async fn request(ctx: &Arc<Ctx>, mut chan: noise::Channel) -> Result<(), String>
         let _ = chan.send_ctrl(&refuse("받는 PC 가 이 장치의 접속을 허락하지 않았습니다")).await;
         chan.close().await;
         return Err(format!("{} 의 요청을 거절(접속 허락 꺼짐)", peer.name));
+    }
+    // 이 기기의 터미널까지 허락한 기기에는 여기와 이어진 내 다른 기기로 가는 길도 내준다. 암호문만 나르고, 들어가도 되는지는 끝의 기기가 가린다
+    if service == direct::HOP {
+        let to = req["to"].as_str().unwrap_or("").to_string();
+        let may = |n: &crate::store::Settings| n.accept_incoming && n.services.contains_key(SHELL) && !n.refused.contains(&peer.public) && !n.files_only.contains(&peer.public);
+        let far = if chan.is_direct() && may(&s) && to != peer.public && peers.trusted(&to) {
+            // 휴대폰처럼 쓸 때만 이어 두는 기기는 여기서 새로 잇는다
+            let (c2, t2) = (ctx.clone(), to.clone());
+            match ctx.direct.live(&to) {
+                Some(c) => Some(c),
+                None => tokio::time::timeout(Duration::from_secs(9), tokio::spawn(async move { connect(&c2, &t2, false, false).await })).await.ok().and_then(|r| r.ok()).and_then(|r| r.ok()),
+            }
+        } else {
+            None
+        };
+        let far = match far {
+            Some(c) => {
+                let go = async { ask(direct::open(&c, &to).await.map_err(|e| (true, e))?, &serde_json::json!({ "open": direct::HOPPED })).await };
+                tokio::time::timeout(Duration::from_secs(6), go).await.ok().and_then(|r| r.ok())
+            }
+            None => None,
+        };
+        let Some((far, _)) = far else {
+            let _ = chan.send_ctrl(&refuse("이 기기를 거쳐 갈 수 없습니다")).await;
+            chan.close().await;
+            return Err(format!("{} 의 요청을 거절(거쳐 갈 길 없음)", peer.name));
+        };
+        chan.send_ctrl(&serde_json::json!({ "ok": true })).await?;
+        let name = peers.get(&to).map(|p| p.name.clone()).unwrap_or_default();
+        ctx.store.log(&format!("거쳐 감 시작 {} ({}) → {name}", peer.name, util::fingerprint(&peer.public)));
+        let over = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let p = ctx.store.peers();
+                if !may(&ctx.store.settings()) || !p.trusted(&peer.public) || !p.trusted(&to) {
+                    return;
+                }
+            }
+        };
+        let n = tokio::select! {
+            r = chan.splice(far) => r,
+            _ = over => (0, 0),
+        };
+        ctx.store.log(&format!("거쳐 감 끝 {} → {name} 보냄 {} 받음 {}", peer.name, n.0, n.1));
+        return Ok(());
+    }
+    // 내 다른 기기가 이어 준 통로다. 처음 건 기기와 여기서 직접 확인하고 암호를 정한 뒤, 그 기기의 요청으로 다시 가린다
+    if service == direct::HOPPED && chan.is_direct() {
+        chan.send_ctrl(&serde_json::json!({ "ok": true })).await?;
+        let chan = chan.over(false, &ctx.private).await?;
+        return Box::pin(request(ctx, chan)).await;
     }
     let port = s.services.get(&service).copied().filter(|_| SERVICES.contains(&service.as_str()));
     #[cfg(feature = "shell")]
@@ -1075,7 +1163,23 @@ async fn request(ctx: &Arc<Ctx>, mut chan: noise::Channel) -> Result<(), String>
     let _ = tcp.set_nodelay(true);
     chan.send_ctrl(&serde_json::json!({ "ok": true })).await?;
     ctx.store.log(&format!("들어옴 시작 {} ({}) {service}", peer.name, util::fingerprint(&peer.public)));
-    let (up, down) = chan.pump(tcp).await;
+    // 쓰는 도중에 기기를 끊거나 이 서비스를 끄면 곧 닫는다
+    let over = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let n = ctx.store.settings();
+            if !n.accept_incoming || n.refused.contains(&peer.public) || n.files_only.contains(&peer.public) || n.services.get(&service) != Some(&port) || !ctx.store.peers().trusted(&peer.public) {
+                return;
+            }
+        }
+    };
+    let (up, down) = tokio::select! {
+        r = chan.pump(tcp) => r,
+        _ = over => {
+            ctx.store.log(&format!("들어옴 끊음 {} {service} 허용이 꺼짐", peer.name));
+            return Ok(());
+        }
+    };
     ctx.store.log(&format!("들어옴 끝 {} {service} 보냄 {up} 받음 {down}", peer.name));
     Ok(())
 }

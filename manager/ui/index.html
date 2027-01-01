@@ -795,7 +795,7 @@ function devAccess(d){const L=S.lk||{};if(!d.trusted)return '';
     ((d.offers||[]).includes('rdp')?goRow('원격 데스크톱','열기','data-a="lk" data-k="rdp" data-p="'+esc(d.public)+'"'):'')))}
 function devEnd(d){const x='data-k="'+(d.trusted?'remove':'approve')+'" data-p="'+esc(d.public)+'"';
   return (S.lkErr?'<div class="msg">'+esc(S.lkErr)+'</div>':'')+(S.lkMsg?'<div class="msg okc">'+esc(S.lkMsg)+'</div>':'')+
-    (d.trusted?tx(T_('cutDo'),'lk',x,true):btn('pri',T_('relink'),'lk',x))+tx('계정에서 등록 해제','lk','data-k="forget" data-p="'+esc(d.public)+'"',true)}
+    (d.trusted?tx(T_('cutDo'),'lk',x,true):btn('pri',T_('relink'),'lk',x))+tx(T_('forget'),'lk','data-k="forget" data-p="'+esc(d.public)+'"',true)}
 function aliasRow(name,attr){return grp('',card(row(T_('alias'),'','<span class="val">'+esc(name)+'</span>'+tx(T_('rename'),'rename',attr))))}
 /* 비동기화 리스트의 휴대폰 */
 function phoneDetail(p){const d=lkDev(p.public);
@@ -833,10 +833,10 @@ async function linkAct(el){
     else if(k==='svc')S.lk=await call('link.service',{name:'ssh',port:$('#lkssh').value.trim()});
     else if(k==='shellsvc'){const on=(L.services||{}).shell!=null;if(!on&&!await sure('암호 없이 열까요?','같은 계정의 기기가 암호 없이 이 PC의 터미널과 파일을 쓸 수 있습니다.','켜기'))return;S.lk=await call('link.service',{name:'shell',port:on?'off':'0'})}
     else if(k==='rdpsvc')S.lk=await call('link.service',{name:'rdp',port:(L.services||{}).rdp?'off':'3389'});
-    else if(k==='rdp'&&d)await call('link.rdp',{public:d.public});
+    else if(k==='rdp'&&d){const r=await call('link.rdp',{public:d.public});if(r.ask){const v=await askDesk(d.name);if(v)await call('link.rdp',{public:d.public,user:v[0],password:v[1]})}}
     else if(k==='approve'&&d)S.lk=await call('link.approve',{key:d.public});
     else if(k==='remove'&&d){if(!await sure('연결을 끊을까요?',(MAC?'이 Mac':'이 PC')+'과 '+esc(d.name)+'이 서로 접속하지 못합니다. 「다시 연결」을 누르면 다시 이어집니다.','끊기',true))return;S.lk=await call('link.remove',{key:d.public})}
-    else if(k==='forget'&&d){if(!await sure('등록을 해제할까요?',esc(d.name)+'이 계정에서 빠집니다. 그 장치에서 다시 로그인해야 돌아옵니다.','등록 해제',true))return;S.lk=await call('link.forget',{key:d.public})}
+    else if(k==='forget'&&d){if(!await sure('등록을 해제할까요?',esc(d.name)+': '+T_('forgetHint'),'등록 해제',true))return;S.lk=await call('link.forget',{key:d.public})}
     else if(k==='addhost'&&d){const r=await call('link.add_host',{public:d.public,user:$('#lkuser').value.trim(),windows:el.dataset.w==='1'});if(r.saved){S.hosts=r.hosts;S.lkMsg='PC '+r.name+' 을 추가했습니다'}else S.lkErr=Object.values(r.errors||{}).join(' ')||'추가하지 못했습니다'}
     else if(k==='relay')S.lk=await call('link.set',{key:'relay',value:$('#lkrelay').value.trim()});
     else if(k==='cid'){const v=$('#lkcid-'+el.dataset.p).value.trim();if(v)S.lk=await call('link.set',{key:el.dataset.p==='naver'?'naver-client-id':'client-id',value:v})}
@@ -1548,6 +1548,10 @@ function askName(d,val,yes){return new Promise(res=>{const x=dlg('<h2 style="mar
   const end=v=>{askClose();res(v)};
   x.addEventListener('click',e=>{if(e.target.closest('[data-y]'))end($('#askn').value.trim());else if(e.target.closest('[data-n]'))end('')});
   x.addEventListener('keydown',e=>{if(e.key==='Escape')end('');else if(e.key==='Enter'&&e.target.id==='askn'&&!e.isComposing)end(e.target.value.trim())})})}
+function askDesk(name){return new Promise(res=>{const x=dlg('<h2 style="margin-top:0">'+esc(name)+'</h2><p class="sub" style="margin-top:6px;line-height:20px">'+T_('deskHint')+'</p><input class="in" id="asku" style="width:100%;margin-top:12px;text-align:left" placeholder="'+T_('deskUser')+'" spellcheck="false" autocomplete="off" data-f><input class="in" id="askp" type="password" style="width:100%;margin-top:8px;text-align:left" placeholder="'+T_('deskPw')+'" autocomplete="off"><div class="askb"><span style="flex:1"></span><button class="btn sec" data-n>취소</button><button class="btn pri" data-y>'+T_('deskOpen')+'</button></div>');
+  const end=ok=>{const v=[$('#asku').value.trim(),$('#askp').value];if(ok&&!(v[0]&&v[1]))return;askClose();res(ok?v:null)};
+  x.addEventListener('click',e=>{if(e.target.closest('[data-y]'))end(true);else if(e.target.closest('[data-n]'))end(false)});
+  x.addEventListener('keydown',e=>{if(e.key==='Escape')end(false);else if(e.key==='Enter'&&!e.isComposing)end(true)})})}
 function askClose(){const d=$('#ask');if(d)d.remove()}
 function updSet(U){
   const a=JSON.stringify(S.upd),b=JSON.stringify(U);S.upd=U;

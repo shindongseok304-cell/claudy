@@ -818,3 +818,52 @@ fn login_turns_accepting_on_only_until_the_user_chooses() {
     assert!(p.fill_ports() && !p.fill_ports());
     assert_eq!((p.peers[0].ports["ssh"], p.peers[0].ports["shell"], p.peers[1].ports.len()), (47100, 47105, 5));
 }
+
+/// 직접 닿지 못하는 두 기기가, 둘 다와 이어진 내 다른 기기를 거쳐 이어진다. 거치는 기기가 허락하지 않거나 끝의 기기가 끊었으면 안 된다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn goes_through_my_other_device_when_direct_fails() {
+    let net = net(MockOpts::default(), "mock-client").await;
+    let a = device(&net, "pc-a", "shin").await;
+    let b = device(&net, "pc-b", "shin").await;
+    agent::APART.lock().unwrap().push([a.public.clone(), b.public.clone()]);
+    let echo = echo_server().await;
+    serve_on(&b, echo, true);
+    wait(&a.store, "서로 봄", |s| connected(s) && s.devices.iter().any(|d| d.public == b.public && d.online)).await;
+    let port = approve(&a, &b, "pc-b").await;
+    // 거쳐 갈 기기가 없으면 이어지지 않는다
+    assert_eq!(round_trip(port, b"no way").await, 0);
+
+    let h = device(&net, "pc-h", "shin").await;
+    let open = |yes: bool| {
+        let mut s = h.store.settings();
+        s.accept(yes);
+        h.store.save_settings(&s).unwrap();
+    };
+    open(true);
+    wait(&h.store, "둘 다와 이어짐", |s| [&a, &b].iter().all(|x| s.devices.iter().any(|d| d.public == x.public && d.route == "direct"))).await;
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    assert_eq!(round_trip(port, &big).await, big.len());
+    let log = std::fs::read_to_string(h.store.dir.join("link.log")).unwrap();
+    assert!(log.contains("거쳐 감 시작 pc-a") && !log.contains("들어옴 시작 pc-a"), "{log}");
+    // 끝의 기기는 거친 기기가 아니라 처음 건 기기로 안다
+    let log = std::fs::read_to_string(b.store.dir.join("link.log")).unwrap();
+    assert!(log.contains("들어옴 시작 pc-a"), "{log}");
+
+    // 쓰는 중에 거치는 기기가 허용을 끄면 곧 끊긴다
+    let mut s = connect_retry(port).await;
+    s.write_all(b"hi").await.unwrap();
+    let mut two = [0u8; 2];
+    s.read_exact(&mut two).await.unwrap();
+    open(false);
+    let end = tokio::time::timeout(Duration::from_secs(15), s.read(&mut two)).await.expect("끊기지 않음");
+    assert!(matches!(end, Ok(0) | Err(_)));
+    assert_eq!(round_trip(port, b"closed").await, 0);
+
+    // 끝의 기기가 끊은 기기는 다른 기기를 거쳐도 들어가지 못한다
+    open(true);
+    let mut p = b.store.peers();
+    p.cut(&a.public);
+    b.store.save_peers(&p).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(round_trip(port, b"cut").await, 0);
+}

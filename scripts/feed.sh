@@ -22,3 +22,4 @@ new["releases"][0]["files"] = files
 json.dump(new, open("dist/release/updates.json", "w", encoding="utf8"), ensure_ascii=False, indent=1)
 print(json.dumps(files, indent=1))
 P
+(cd server && cargo run -q --example sign_feed -- sign "${CLAUDY_UPDATE_KEY:-$HOME/.claudy/sign/update_ed25519.key}" ../dist/release/updates.json)

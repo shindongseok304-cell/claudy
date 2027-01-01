@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+ed25519-dalek = "3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = { version = "1.13.1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 russh-sftp = "4"
