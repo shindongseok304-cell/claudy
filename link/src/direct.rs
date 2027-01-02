@@ -127,6 +127,10 @@ impl Direct {
 
     async fn offer(&self) -> Result<(UdpSocket, Vec<SocketAddr>), String> {
         let s = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.map_err(|e| format!("UDP 를 쓰지 못합니다: {e}"))?;
+        // Windows 는 받는 자리가 64KB 뿐이라 빠르게 오는 묶음을 흘린다. 운영체제가 덜 주면 주는 만큼만 쓴다
+        let b = socket2::SockRef::from(&s);
+        let _ = b.set_recv_buffer_size(4 << 20);
+        let _ = b.set_send_buffer_size(4 << 20);
         let port = s.local_addr().map_err(|e| e.to_string())?.port();
         let mut a: Vec<SocketAddr> = Vec::new();
         if self.stun {
