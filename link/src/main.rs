@@ -153,8 +153,19 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             }
             store.save_settings(&now)?;
             store.secrets.set(store::SECRET_REFRESH, rt.as_bytes())?;
+            // 설정 앱이 이 표시를 보고 실행기를 켠다. 어디서 로그인했든 같다
+            store.mark_enabled(true)?;
             store.log(&format!("{} 로그인함", store::provider_label(p.kind)));
             println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
+            Ok(())
+        }
+        // 저장된 로그인이 있으면 실행기를 켜도록 표시한다. 설정 앱이 켜질 때 부른다
+        "resume" => {
+            let on = store.refresh_token().is_some();
+            if on {
+                store.mark_enabled(true)?;
+            }
+            println!("{on}");
             Ok(())
         }
         // 배포 전 점검. 사람이 계정을 고르기 직전까지 실제 서버로 확인한다
@@ -167,6 +178,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         }
         "logout" => {
             store.secrets.delete(store::SECRET_REFRESH);
+            store.mark_enabled(false)?;
             store.log("로그아웃함");
             println!("로그아웃했습니다.");
             Ok(())

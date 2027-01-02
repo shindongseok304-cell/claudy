@@ -473,6 +473,17 @@ impl Store {
             .or_else(|| Some(built(env)).filter(|s| !s.is_empty()))
     }
 
+    /// 로그인되어 있어 실행기를 켜 둘지. 설정 앱이 보는 파일이다
+    pub fn mark_enabled(&self, on: bool) -> Result<(), String> {
+        let p = self.dir.join("enabled");
+        if on {
+            let _ = std::fs::create_dir_all(&self.dir);
+            return std::fs::write(p, b"").map_err(|e| e.to_string());
+        }
+        let _ = std::fs::remove_file(p);
+        Ok(())
+    }
+
     /// 실행 기록 한 줄. 비밀값을 넣지 않는다. 1MB 를 넘으면 비운다
     pub fn log(&self, msg: &str) {
         let path = self.log_path();

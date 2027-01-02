@@ -216,6 +216,13 @@ impl Agent {
         }
     }
 
+    /// 로그인은 저장되어 있는데 켜짐 표시가 없으면(명령줄이나 이전 판에서 로그인) 표시를 만든다. 그러면 keep 이 실행기를 띄운다
+    pub fn resume(&self, data: &Path) {
+        if !enabled(data) {
+            std::thread::spawn(|| cli(&["resume"], None));
+        }
+    }
+
     /// 켜 두어야 하면 띄우고(죽었으면 다시), 아니면 끈다
     pub fn apply(&self, data: &Path) {
         let mut g = self.lock();

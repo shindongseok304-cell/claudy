@@ -70,6 +70,7 @@ impl AppState {
         }
         st.notes = notes;
         st.apply_tunnel();
+        st.link.resume(&st.dd.dir);
         st.link.apply(&st.dd.dir);
         // 준비될 때까지 기다리므로 창이 뜨는 것을 막지 않게 따로 띄운다
         let (r, d) = (st.remote.clone(), st.dd.dir.clone());
