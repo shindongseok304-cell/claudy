@@ -13,15 +13,19 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
 쓰는 법: claudy-link [--dir 폴더] [--file-secrets] <명령>
 
   agent                     실행기(로그인 유지, 통로 처리). 설정 앱이 띄운다
-  login [google|naver]      구글 또는 네이버 로그인(기본 브라우저)
+  login [google|naver|kakao|meta]  기본 브라우저로 로그인
   logout                    로그아웃(이 PC 의 갱신 토큰 삭제)
   status [--json]           상태와 기기 목록
-  approve <확인번호|지문>   기기 승인(두 PC 에서 확인 번호가 같은지 본 뒤)
-  remove <확인번호|지문>    이 PC 의 승인 취소
+  approve <확인번호|지문>   끊은 기기를 다시 연결
+  remove <확인번호|지문>    기기를 끊는다(다시 연결할 때까지 받지 않는다)
   forget <확인번호|지문|me> 계정에서 기기 등록 해제(그 기기 키는 다시 못 쓴다)
+  alias <별명> <열쇠>…     별명을 붙인다. 열쇠는 기기 공개 키나 pc:컴퓨터 이름. 별명이 빈 글이면 지운다
   accept on|off             다른 기기가 이 PC 로 들어오는 것 받기(기본 off)
-  service <이름> <포트|off> 받을 때 내줄 서비스(ssh, rdp, desk)
+  admit <기기> on|off       그 기기만 이 PC 로 들어오지 못하게 막거나 다시 허락
+  service <이름> <포트|off> 받을 때 허용할 서비스(shell, ssh, rdp, desk)
+  dial <공개 키> [PC 이름]  승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다(ssh 의 ProxyCommand)
   prepare                  쓸 수 있는 로그인 서비스를 확인한다
+  check                    로그인이 계정 고르기까지 가는지 실제 서버로 점검한다
   set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
   set-client-secret [naver] 구글(또는 네이버) 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
   reset-device              기기 키를 새로 만든다(등록 해제된 뒤 다시 등록)
@@ -54,12 +58,12 @@ fn pick(devs: &[StatusDevice], key: &str) -> Result<StatusDevice, String> {
 fn print_status(st: &Status) {
     println!("상태: {}{}", st.state, if st.detail.is_empty() { String::new() } else { format!(" ({})", st.detail) });
     if !st.email.is_empty() || st.state == "연결됨" {
-        println!("계정: {} {}", store::provider_label(&st.provider), st.email);
+        println!("계정: {} {}", store::idp(&st.provider).label, st.email);
     }
     println!("이 PC: {} [{}]", st.name, st.fingerprint);
     println!("원격 접속 받기: {}", if st.accept_incoming { "켬" } else { "끔" });
     let svc: Vec<String> = st.services.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    println!("내줄 서비스: {}", svc.join(", "));
+    println!("허용할 서비스: {}", svc.join(", "));
     if st.devices.is_empty() {
         println!("다른 기기 없음");
     }
@@ -70,7 +74,7 @@ fn print_status(st: &Status) {
             d.name,
             d.fingerprint,
             if d.online { "접속 중" } else { "꺼짐" },
-            if d.trusted { "승인함" } else { "승인 대기" },
+            if d.trusted { "이어짐" } else { "끊음" },
             d.code,
             ports.join(" ")
         );
@@ -95,6 +99,13 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     let arg = |n: usize| rest.get(n).cloned().unwrap_or_default();
     match cmd {
         "agent" => {
+            agent::NOTIFY.store(true, std::sync::atomic::Ordering::Relaxed);
+            // 이전 판에서 로그인해 둔 PC 도 서로 오갈 수 있게 한다. 사용자가 직접 끈 받기는 그대로 둔다
+            let mut s = store.settings();
+            if store.refresh_token().is_some() && !s.accept_chosen && !s.accept_incoming {
+                s.accept(true);
+                let _ = store.save_settings(&s);
+            }
             let (tx, rx) = tokio::sync::watch::channel(false);
             // 설정 앱이 띄운 실행기는 표준 입력이 이어져 있다. 설정 앱이 꺼지거나 새 판으로 바뀌면 입력이 끊기고 함께 끝난다
             let parent = rest.iter().any(|a| a == "--with-parent");
@@ -120,29 +131,81 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let mut s = store.settings();
             let want = arg(1);
             if !want.is_empty() {
-                if !store::PROVIDERS.contains(&want.as_str()) {
-                    return Err(format!("로그인 서비스는 {} 중 하나입니다", store::PROVIDERS.join(", ")));
+                if store::idp(&want).key != want {
+                    return Err(format!("로그인 서비스는 {} 중 하나입니다", store::IDPS.iter().map(|i| i.key).collect::<Vec<_>>().join(", ")));
                 }
                 s.provider = want;
             }
             let p = agent::provider(&store, &s);
-            println!("브라우저에서 {} 로그인을 마치세요.", store::provider_label(p.kind));
+            println!("브라우저에서 {} 로그인을 마치세요.", store::idp(p.kind).label);
             let t = oauth::login(&p, &s.login_hint, oauth::open_browser).await?;
-            let rt = t.refresh_token.ok_or("갱신 토큰을 받지 못했습니다. 계정의 연결된 앱 목록에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
+            let rt = t.lasting(&p).ok_or("갱신 토큰을 받지 못했습니다. 계정의 연결된 앱 목록에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
             // 로그인을 마친 뒤에만 서비스를 바꾼다. 취소하면 이전 로그인이 그대로 남는다
             let mut now = store.settings();
             if now.provider() != p.kind {
                 store.secrets.delete(store::SECRET_REFRESH);
                 now.provider = p.kind.into();
-                store.save_settings(&now)?;
             }
+            // 로그인만 하면 같은 계정의 기기끼리 서로 오갈 수 있게 받기를 켠다
+            if !now.accept_chosen && !now.accept_incoming {
+                now.accept(true);
+                store.log("원격 접속 받기 켬(로그인)");
+            }
+            store.save_settings(&now)?;
             store.secrets.set(store::SECRET_REFRESH, rt.as_bytes())?;
-            store.log(&format!("{} 로그인함", store::provider_label(p.kind)));
+            // 설정 앱이 이 표시를 보고 실행기를 켠다. 어디서 로그인했든 같다
+            store.mark_enabled(true)?;
+            store.log(&format!("{} 로그인함", store::idp(p.kind).label));
             println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
             Ok(())
         }
+        // 저장된 로그인이 있으면 실행기를 켜도록 표시한다. 설정 앱이 켜질 때 부른다
+        "resume" => {
+            let on = store.refresh_token().is_some();
+            if on {
+                store.mark_enabled(true)?;
+            }
+            println!("{on}");
+            Ok(())
+        }
+        // 배포 전 점검. 사람이 계정을 고르기 직전까지 실제 서버로 확인한다
+        // 설치 전 점검. 켜질 로그인마다 계정을 고르는 화면까지 열리는지, 중개 서버가 답하는지 본다
+        "check" => {
+            let base = store.settings();
+            let mut bad = Vec::new();
+            let mut n = 0;
+            for i in &store::IDPS {
+                let s = store::Settings { provider: i.key.into(), ..base.clone() };
+                if s.client_of(i.key).is_empty() || (i.key == "google" && store.client_secret(i.key).is_none()) {
+                    println!("{} 준비 중(이 판에 로그인 ID 없음)", i.label);
+                    continue;
+                }
+                n += 1;
+                let p = agent::provider(&store, &s);
+                match tokio::task::spawn_blocking(move || oauth::check(&p)).await.map_err(|e| e.to_string())? {
+                    Ok(()) => println!("{} 로그인 준비 정상", i.label),
+                    Err(e) => bad.push(format!("{}: {e}", i.label)),
+                }
+            }
+            if n == 0 {
+                bad.push("쓸 수 있는 로그인이 없습니다".into());
+            }
+            // 아무 계정의 것도 아닌 표로 연다. 들어가지는 못하고 답하는지만 본다
+            let nobody = format!("{}{}.check", claudy_link::proto::KEEP, "0".repeat(64));
+            match claudy_link::util::open_ws(&format!("{}/v1/control", base.relay()), &nobody).await {
+                Ok(_) => println!("중개 서버 응답 정상"),
+                Err(e) => bad.push(e),
+            }
+            if bad.is_empty() {
+                println!("계정을 고르는 것부터는 사람이 합니다");
+                Ok(())
+            } else {
+                Err(bad.join("\n"))
+            }
+        }
         "logout" => {
             store.secrets.delete(store::SECRET_REFRESH);
+            store.mark_enabled(false)?;
             store.log("로그아웃함");
             println!("로그아웃했습니다.");
             Ok(())
@@ -154,6 +217,11 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 st.public = public.clone();
                 st.fingerprint = util::fingerprint(&public);
                 st.state = "실행기 꺼짐".into();
+                // 실행기가 한 번도 뜨지 않았으면(로그인 전) 저장된 설정을 그대로 보인다
+                let s = store.settings();
+                st.name = s.name();
+                st.accept_incoming = s.accept_incoming;
+                st.services = s.services;
             } else if util::now_secs().saturating_sub(st.updated) > 60 && st.state != "꺼짐" {
                 st.detail = format!("실행기가 응답하지 않습니다(마지막 상태 {})", st.state);
                 st.state = "실행기 꺼짐".into();
@@ -165,19 +233,12 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
-        // 로그인 앱의 클라이언트 ID 를 받아 두고, 어느 로그인을 쓸 수 있는지 알려 준다
+        // 어느 로그인을 쓸 수 있는지 알려 준다
         "prepare" => {
-            let url = std::env::var("CLAUDY_LOGIN_URL").unwrap_or_else(|_| store::LOGIN_URL.into());
-            let got = tokio::task::spawn_blocking(move || oauth::fetch_ids(&url)).await.map_err(|e| e.to_string())?;
-            let mut s = store.settings();
-            if let Ok((g, n)) = &got {
-                if (&s.found_google, &s.found_naver) != (g, n) {
-                    s.found_google = g.clone();
-                    s.found_naver = n.clone();
-                    store.save_settings(&s)?;
-                }
-            }
-            println!("{}", serde_json::json!({"google": !s.client_of("google").is_empty() && store.client_secret("google").is_some(), "naver": !s.client_of("naver").is_empty(), "error": got.err().unwrap_or_default()}));
+            let s = store.settings();
+            let ready = |k: &str| !s.client_of(k).is_empty() && (k != "google" || store.client_secret(k).is_some());
+            let m: serde_json::Map<_, _> = store::IDPS.iter().map(|i| (i.key.to_string(), ready(i.key).into())).collect();
+            println!("{}", serde_json::Value::Object(m));
             Ok(())
         }
         "approve" => {
@@ -185,17 +246,17 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let mut peers = store.peers();
             peers.approve(&d.public, &d.name);
             store.save_peers(&peers)?;
-            store.log(&format!("기기 승인 {} [{}]", d.name, d.fingerprint));
-            println!("{} [{}] 를 승인했습니다. 상대 PC 에서도 이 PC 를 승인해야 연결됩니다.", d.name, d.fingerprint);
+            store.log(&format!("기기 다시 연결 {} [{}]", d.name, d.fingerprint));
+            println!("{} [{}] 를 다시 연결했습니다.", d.name, d.fingerprint);
             Ok(())
         }
         "remove" => {
             let d = pick(&read_status(&store).devices, &arg(1))?;
             let mut peers = store.peers();
-            peers.remove(&d.public);
+            peers.cut(&d.public);
             store.save_peers(&peers)?;
-            store.log(&format!("기기 승인 취소 {} [{}]", d.name, d.fingerprint));
-            println!("{} [{}] 의 승인을 취소했습니다.", d.name, d.fingerprint);
+            store.log(&format!("기기 끊음 {} [{}]", d.name, d.fingerprint));
+            println!("{} [{}] 를 끊었습니다.", d.name, d.fingerprint);
             Ok(())
         }
         "forget" => {
@@ -215,18 +276,46 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             println!("[{}] 의 등록 해제를 요청했습니다. 실행기가 중개 서버에 전합니다.", util::fingerprint(&public));
             Ok(())
         }
+        "alias" => {
+            let keys: Vec<String> = rest.iter().skip(1).filter(|k| !k.trim().is_empty()).map(|k| k.strip_prefix("pc:").map(claudy_link::proto::machine_key).unwrap_or_else(|| k.clone())).collect();
+            if keys.is_empty() {
+                return Err("alias <별명> <열쇠>…".into());
+            }
+            store.set_alias(&keys, &arg(1))
+        }
         "accept" => {
             let mut s = store.settings();
-            s.accept_incoming = match arg(1).as_str() {
+            s.accept(match arg(1).as_str() {
                 "on" => true,
                 "off" => false,
                 _ => return Err("accept on 또는 accept off".into()),
-            };
+            });
+            s.accept_chosen = true;
             store.save_settings(&s)?;
             store.log(&format!("원격 접속 받기 {}", if s.accept_incoming { "켬" } else { "끔" }));
             println!("원격 접속 받기를 {}.", if s.accept_incoming { "켰습니다" } else { "껐습니다" });
             Ok(())
         }
+        // 이 장치가 이 PC 로 들어오는 것을 허락하거나 막는다
+        "admit" => {
+            let d = pick(&read_status(&store).devices, &arg(1))?;
+            let on = match arg(2).as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("admit <기기> on 또는 off".into()),
+            };
+            let mut s = store.settings();
+            if on {
+                s.refused.remove(&d.public);
+            } else {
+                s.refused.insert(d.public.clone());
+            }
+            store.save_settings(&s)?;
+            store.log(&format!("접속 허락 {} {}", if on { "켬" } else { "끔" }, d.name));
+            println!("{} 의 접속을 {}.", d.name, if on { "허락했습니다" } else { "막았습니다" });
+            Ok(())
+        }
+        "dial" => agent::dial(&store, &arg(1), &arg(2)).await,
         "service" => {
             let name = arg(1);
             if !SERVICES.contains(&name.as_str()) {
@@ -238,6 +327,27 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             } else {
                 let port: u16 = arg(2).parse().map_err(|_| "포트 번호가 올바르지 않습니다".to_string())?;
                 s.services.insert(name, port);
+            }
+            store.save_settings(&s)
+        }
+        // 파일전송으로 열어 둘 폴더: share <폴더> ro|rw|off
+        "share" => {
+            let mut s = store.settings();
+            match arg(2).as_str() {
+                "off" => s.shares.retain(|x| x.path != arg(1)),
+                w @ ("ro" | "rw") => s.share(&arg(1), w == "rw")?,
+                _ => return Err("share <폴더> ro|rw|off".into()),
+            }
+            store.save_settings(&s)
+        }
+        // 그 기기와 파일만 주고받기
+        "files-only" => {
+            let d = pick(&read_status(&store).devices, &arg(1))?;
+            let mut s = store.settings();
+            if arg(2) == "on" {
+                s.files_only.insert(d.public.clone());
+            } else {
+                s.files_only.remove(&d.public);
             }
             store.save_settings(&s)
         }
@@ -284,7 +394,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let public = store.reset_device()?;
             agent::clear_revoked(&store);
             store.log("기기 키를 새로 만듦");
-            println!("기기 키를 새로 만들었습니다 [{}]. 다른 기기에서 다시 승인해야 합니다.", util::fingerprint(&public));
+            println!("기기 키를 새로 만들었습니다 [{}]. 같은 계정으로 로그인하면 다시 연결됩니다.", util::fingerprint(&public));
             Ok(())
         }
         "relay" => {

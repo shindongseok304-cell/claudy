@@ -4,6 +4,7 @@
 
 ## 판올림
 
+0. 시험판이라도 다른 기기에 설치할 때마다 판을 올린다. PC 판과 휴대기기판(`mobile/android/app/build.gradle.kts`, iOS 프로젝트)은 같은 번호를 쓴다
 1. `server/Cargo.toml` 의 `version` 과 `server/mcpb/manifest.json`·`manifest.mac.json` 의 `version` 을 함께 올린다
 2. `packaging/updates.json` 맨 앞에 새 판과 달라진 점을 적는다. 설정 앱의 「업데이트」 화면에 그대로 보인다
 3. 설정 앱을 고쳤으면 `manager/Cargo.toml` 의 `version` 과 `manager/ui/index.html` 의 시연용 판 번호를 올린다
@@ -11,10 +12,18 @@
 5. 원격 화면 소스(`grc/`)는 공개하지 않는다. 비공개 저장소는 이 저장소에 `grc/` 를 더한 것이고, 두 저장소의 나머지 파일은 같아야 한다
 6. 비공개 저장소에서 「릴리스」 작업을 손으로 돌려 Windows·macOS·Linux 배포 파일 4종을 만들고 받는다. 같은 작업이 그 파일로 업데이트되는지도 시험한다
 7. 이 저장소에 태그 `v<판>` 을 올리고, 받은 파일 4종으로 GitHub 릴리스를 `--latest=false` 로 만든다
-8. genealogypost 에 파일과 글을 올린 뒤 `scripts/feed.sh <지금 올라가 있는 목록>` 이 만든 `updates.json` 을 맨 나중에 올린다. 설치된 Claudy 는 이 목록을 보고 새 판을 안다
-9. `gh release edit v<판> --latest` 로 최신 판을 바꾼다. 0.1.56 까지의 Claudy 는 GitHub 의 최신 판을 보므로 순서를 바꾸면 글보다 알림이 먼저 뜬다
+8. `scripts/feed.sh <지금 올라가 있는 목록>` 이 만든 `updates.json` 을 그 릴리스에 파일로 올린다. 설치된 Claudy 는 최신 릴리스의 이 목록을 보고 새 판을 안다. 0.8.0 까지는 홈페이지의 목록을 보므로, 그 판이 남아 있는 동안은 홈페이지에도 같은 파일을 둔다
+9. `gh release edit v<판> --latest` 로 최신 판을 바꾼다. `updates.json` 을 올리기 전에 바꾸면 새 판 확인이 실패한다
 
 설정 앱은 GitHub 에서 받은 파일의 크기와 SHA-256 이 목록과 같을 때만 설치한다. 한 번 올린 설치 파일은 바꾸지 않는다. 고칠 일이 있으면 판을 올린다
+
+## 설치 전 점검
+
+다른 기기에 설치하기 전에 반드시 한다. 개발 PC 에는 지난 설정이 남아 있어 새 PC 에서만 나는 결함이 보이지 않는다.
+
+1. `scripts/preflight.sh <claudy-link 실행 파일>` (Windows 는 `scripts/preflight.ps1`). 설정이 없는 폴더와 잘못된 설정이 남은 폴더에서 로그인 단추가 켜지는지, 로그인 서비스가 계정 고르는 화면까지 여는지, 연결 서비스가 응답하는지 본다
+2. `cd link && cargo test`. 로그인한 뒤 기기 목록이 보이고 직접 연결되는 것까지 모의 로그인으로 본다
+3. 사람이 할 일: 실제 계정을 골라 로그인하고 「장치」에 다른 기기가 보이는지 본다. 자동 점검은 이 단계를 대신하지 못한다
 
 ## 직접 빌드
 

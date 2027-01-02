@@ -1,0 +1,35 @@
+[
+ {
+  "issuers": [
+   "https://accounts.google.com",
+   "accounts.google.com"
+  ],
+  "jwks": "https://www.googleapis.com/oauth2/v3/certs",
+  "audience": [
+   "406239714700-6vun7gojbtgvnkrv0fctrqahuom58qc4.apps.googleusercontent.com",
+   "406239714700-oomc3ipnqt9hi6hj5d323ovngc5t3mnh.apps.googleusercontent.com",
+   "406239714700-rm52095a83u36h75j65keg9gv3vfk021.apps.googleusercontent.com"
+  ]
+ },
+ {
+  "issuers": [
+   "https://nid.naver.com"
+  ],
+  "jwks": "https://nid.naver.com/oauth2/jwks",
+  "audience": []
+ },
+ {
+  "issuers": [
+   "https://kauth.kakao.com"
+  ],
+  "jwks": "https://kauth.kakao.com/.well-known/jwks.json",
+  "audience": []
+ },
+ {
+  "issuers": [
+   "https://www.facebook.com"
+  ],
+  "jwks": "https://www.facebook.com/.well-known/oauth/openid/jwks/",
+  "audience": []
+ }
+]

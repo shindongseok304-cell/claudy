@@ -1,4 +1,4 @@
-//! 원격 모드. 화면을 내주고 보는 일은 GRC 를 포크한 두 프로그램(../../grc)이 한다. 설정 앱은 켜고 끄고 통로를 잇는다.
+//! 원격 모드. 화면을 허용하고 보는 일은 GRC 를 포크한 두 프로그램(../../grc)이 한다. 설정 앱은 켜고 끄고 통로를 잇는다.
 //! - 내주는 쪽: grc-host 를 127.0.0.1 에만 열어 둔다. 바깥 포트를 열지 않는다. 비밀번호는 grc-host 가 보관한다.
 //! - 보는 쪽: 등록한 SSH 호스트로 통로를 만들고 grc-viewer-gui 를 띄운다. 장치 ID 와 지문은 SSH 로 읽어 고정하므로
 //!   중간에서 다른 PC 로 바꿔치기할 수 없다. 비밀번호는 뷰어 창에서 묻고 설정 앱은 받지 않는다.
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::model::Host;
 use crate::terminal::HostOpts;
 
-/// 화면을 내주는 포트. 이 PC 안에서만 열린다
+/// 화면을 허용하는 포트. 이 PC 안에서만 열린다
 pub const PORT: u16 = 47801;
 /// GRC 가 정한 무인 접속 비밀번호의 최소 길이
 const MIN_PASSWORD: usize = 10;
@@ -41,12 +41,12 @@ fn viewer_exe() -> Option<PathBuf> {
     P.get_or_init(|| crate::bundle::find("grc-viewer-gui", VIEWER_BIN)).clone()
 }
 
-/// 이 PC 의 화면을 내줄 수 없는 까닭. 내줄 수 있으면 None
+/// 이 PC 의 화면을 허용할 수 없는 까닭. 허용할 수 있으면 None
 fn host_blocked() -> Option<&'static str> {
     if cfg!(target_os = "linux") {
         let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
         if std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland") || set("WAYLAND_DISPLAY") {
-            return Some("Wayland 화면은 내줄 수 없습니다. X11 로 로그인하면 쓸 수 있습니다");
+            return Some("Wayland 화면은 허용할 수 없습니다. X11 로 로그인하면 쓸 수 있습니다");
         }
         if !set("DISPLAY") {
             return Some("X11 화면이 없습니다");
@@ -177,7 +177,7 @@ fn spawn(c: Command) -> std::io::Result<Child> {
     Ok(child)
 }
 
-/// 설정 앱이 갑자기 죽어도 화면을 내주는 프로그램이 홀로 남지 않게 한다.
+/// 설정 앱이 갑자기 죽어도 화면을 허용하는 프로그램이 홀로 남지 않게 한다.
 /// 이 신호는 자식을 띄운 스레드가 끝날 때 오므로, 끝나지 않는 스레드 하나가 모두 띄운다
 #[cfg(target_os = "linux")]
 fn spawn(mut c: Command) -> std::io::Result<Child> {
@@ -253,7 +253,7 @@ impl Remote {
             None => None,
         };
         let mut cmd = quiet(&exe);
-        // Mac 과 Linux: 이 앱이 갑자기 끝나도 화면 내주기가 남지 않게 한다
+        // Mac 과 Linux: 이 앱이 갑자기 끝나도 화면 허용이 남지 않게 한다
         cmd.env("CLAUDY_PARENT", std::process::id().to_string());
         cmd.args(host_args(data, port, c, secret.as_ref().map(|s| s.0.as_path()))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         let ok = permits(false);
@@ -309,7 +309,7 @@ impl Remote {
         })
     }
 
-    /// 화면을 내주고 있거나 보고 있는가
+    /// 화면을 허용하고 있거나 보고 있는가
     pub fn busy(&self, data: &Path) -> bool {
         let v = self.value(data);
         v["session"] == true || v["open"].as_array().is_some_and(|a| !a.is_empty())
@@ -465,7 +465,7 @@ struct Target {
 fn read_target(h: &Host, o: &HostOpts) -> Result<Target, String> {
     match crate::files::read_small(h, o, REMOTE_STATUS)? {
         Some(t) => parse_target(&t),
-        None => Err(format!("「{}」 에서 화면 내주기가 꺼져 있습니다. 그 PC 의 Claudy 「모드」 화면에서 켜세요", h.name)),
+        None => Err(format!("「{}」 에서 화면 허용이 꺼져 있습니다. 그 PC 의 Claudy 「권한」 화면에서 켜세요", h.name)),
     }
 }
 
@@ -475,7 +475,7 @@ fn parse_target(text: &str) -> Result<Target, String> {
     let v: Value = serde_json::from_str(text).map_err(|_| bad())?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
     if s("state") == "stopped" {
-        return Err("상대 PC 의 화면 내주기가 꺼져 있습니다".into());
+        return Err("상대 PC 의 화면 허용이 꺼져 있습니다".into());
     }
     let (id, fp) = (s("id"), s("fingerprint"));
     let listen: std::net::SocketAddr = s("listen").parse().map_err(|_| bad())?;

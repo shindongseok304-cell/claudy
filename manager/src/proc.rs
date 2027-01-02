@@ -44,6 +44,9 @@ pub fn proxy_command(v: &Host) -> String {
 
 /// 경유·호스트 키 이름 옵션(비밀번호 접속인 키 등록에서도 쓴다)
 pub fn route_opts(h: &Host) -> Vec<String> {
+    if let Some((public, via)) = h.link() {
+        return crate::link::ssh_opts(public, via);
+    }
     let mut a = Vec::new();
     if let Some(alias) = h.host_key_alias() {
         a.push("-o".into());
@@ -87,6 +90,13 @@ fn ssh_base(h: &Host, accept_new: bool) -> Vec<String> {
     a
 }
 
+/// 원격 명령 하나를 묻지 않고 실행한다
+pub fn ssh_cmd(h: &Host, line: String) -> Cmd {
+    let mut args = ssh_base(h, h.accept_new_host_key);
+    args.push(line);
+    Cmd { program: "ssh".into(), args }
+}
+
 /// 「호스트 키 등록」: 처음 보는 서버의 키를 known_hosts 에 등록하고 exit 한다.
 pub fn hostkey_cmd(h: &Host) -> Cmd {
     let mut args = ssh_base(h, true);
@@ -95,6 +105,24 @@ pub fn hostkey_cmd(h: &Host) -> Cmd {
 }
 
 /// 「연결 시험」. 이 PC 는 claude --version, ssh 는 원격에서 echo 후 claude --version 을 실행한다.
+/// 그 PC 의 컴퓨터 이름을 묻는다. 접속 길이 달라도 같은 PC 면 같은 답이 온다
+pub fn name_cmd(h: &Host) -> Cmd {
+    if h.kind.trim() != "ssh" {
+        return Cmd { program: "hostname".into(), args: vec![] };
+    }
+    let mut args = ssh_base(h, h.accept_new_host_key);
+    args.push("hostname".into());
+    Cmd { program: "ssh".into(), args }
+}
+
+/// ssh 가 그 PC 까지 갔는지. 접속을 거절당한 것도 켜져 있는 것이다. 255 는 ssh 자신의 실패다
+pub fn reached(r: &RunResult) -> bool {
+    match r.code {
+        Some(255) => ["Permission denied", "Host key verification failed", "Too many authentication failures"].iter().any(|w| r.err.contains(w)),
+        c => c.is_some(),
+    }
+}
+
 pub fn test_cmd(h: &Host) -> Cmd {
     let claude = if h.claude.trim().is_empty() { "claude" } else { h.claude.trim() };
     if h.kind.trim() == "ssh" {
@@ -299,6 +327,13 @@ mod tests {
         assert!(can_connect(&h).is_ok());
         h.user.clear();
         assert!(can_connect(&h).is_err());
+    }
+
+    #[test]
+    fn refused_logins_still_count_as_on() {
+        let r = |code, err: &str| reached(&RunResult { code, out: String::new(), err: err.into(), spawn_error: None });
+        assert!(r(Some(0), "") && r(Some(1), "") && r(Some(255), "me@h: Permission denied (publickey)."));
+        assert!(!r(Some(255), "ssh: connect to host h port 22: Connection timed out") && !r(None, ""));
     }
 
     #[test]

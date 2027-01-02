@@ -160,3 +160,17 @@ mod tests {
         }
     }
 }
+
+/// 연결 서비스로 웹소켓을 연다. token 은 로그인 토큰이나 통로 번호이고, 어느 방인지 찾는 데만 쓴다
+pub async fn open_ws(url: &str, token: &str) -> Result<crate::noise::Ws, String> {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue};
+    let mut req = url.into_client_request().map_err(|e| format!("연결 서비스 주소가 올바르지 않습니다: {e}"))?;
+    if let Ok(v) = HeaderValue::from_str(&crate::route::of(token)) {
+        req.headers_mut().insert(crate::route::HEADER, v);
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(15), tokio_tungstenite::connect_async(req)).await {
+        Ok(Ok((ws, _))) => Ok(ws),
+        Ok(Err(e)) => Err(format!("중개 서버에 닿지 못했습니다: {e}")),
+        Err(_) => Err("중개 서버가 응답하지 않습니다".into()),
+    }
+}

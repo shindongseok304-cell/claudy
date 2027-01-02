@@ -87,9 +87,37 @@ fn default_shell() -> &'static str {
 }
 
 impl Host {
+    /// 계정에서 저절로 올라온 연결 대상(동기화 리스트). 아니면 이 PC 에만 있는 비동기화 리스트다
+    pub fn synced(&self) -> bool {
+        self.extra.get("synced").and_then(Value::as_bool) == Some(true)
+    }
+
+    pub fn sync(&mut self) {
+        self.extra.insert("synced".into(), Value::Boolean(true));
+        self.extra.remove("alias");
+    }
+
+    /// 비동기화 리스트에서 쓰는 별명. 다른 기기와 나누지 않는다
+    pub fn alias(&self) -> &str {
+        self.extra.get("alias").and_then(Value::as_str).unwrap_or("")
+    }
+
+    pub fn set_alias(&mut self, name: &str) {
+        self.extra.remove("alias");
+        if !name.is_empty() && name != self.name {
+            self.extra.insert("alias".into(), Value::String(name.into()));
+        }
+    }
+
     /// 호스트 키를 찾을 때 쓸 이름(host_key_alias, 알 수 없는 항목으로 보존된다)
     pub fn host_key_alias(&self) -> Option<String> {
         self.extra.get("host_key_alias").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+    }
+
+    /// 같은 계정의 승인한 기기로 가는 PC 면 그 기기의 공개 키와, 그 기기를 거쳐 갈 PC 이름
+    pub fn link(&self) -> Option<(&str, &str)> {
+        let s = |k: &str| self.extra.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+        Some((s("link"), s("link_via"))).filter(|l| !l.0.is_empty())
     }
 
     /// Windows 원격(원격 셸 powershell)인지

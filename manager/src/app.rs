@@ -44,6 +44,8 @@ const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
 const FONT_SEMIBOLD: &[u8] = include_bytes!("../ui/fonts/Pretendard-SemiBold.woff2");
 const THEMES_JS: &str = include_str!("../ui/themes.js");
+/// 메뉴 이름, 아이콘, 색, 공통 낱말. 휴대폰판도 같은 파일을 읽는다
+const UI_JS: &str = concat!("window.CLAUDY_UI=", include_str!("../../shared/ui.json"));
 
 /// Microsoft WebView2 SDK 의 WebView2Loader.dll(x64). 실행할 때 %LOCALAPPDATA%\\Claudy 에 풀어 읽는다.
 const LOADER_DLL: &[u8] = include_bytes!("../res/WebView2Loader.dll");
@@ -122,7 +124,7 @@ fn pick(owner: isize, cmd: &str, args: &Value) -> Result<Value, String> {
 
 /// 시간이 걸릴 수 있는 명령은 스레드에서 처리한다.
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open") || cmd.starts_with("app.update") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
+    matches!(cmd, "host.test" | "hosts.probe" | "host.install_key" | "host.run_startup" | "host.trust_key" | "pick.file" | "pick.folder" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "claude.check" | "claude.install") || cmd.starts_with("phone.") || cmd.starts_with("app.update") || cmd.starts_with("logs.") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
 }
 
 fn run_command(st: &Shared, owner: isize, cmd: &str, args: &Value) -> String {
@@ -158,6 +160,7 @@ fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/" | "/index.html" => ("text/html; charset=utf-8", Cow::Borrowed(INDEX_HTML.as_bytes())),
         "/fonts/Pretendard-Regular.woff2" => ("font/woff2", Cow::Borrowed(FONT_REGULAR)),
         "/fonts/Pretendard-SemiBold.woff2" => ("font/woff2", Cow::Borrowed(FONT_SEMIBOLD)),
+        "/ui.js" => ("text/javascript; charset=utf-8", Cow::Borrowed(UI_JS.as_bytes())),
         "/themes.js" => ("text/javascript; charset=utf-8", Cow::Borrowed(THEMES_JS.as_bytes())),
         p if p.starts_with("/bg/") => {
             let dir = claudy_manager::paths::home_dir().join(".claudy");

@@ -1,6 +1,6 @@
-//! 구글·네이버 로그인(데스크톱 앱 방식, OpenID Connect). 기본 브라우저에서 로그인하고 127.0.0.1 로 되돌아온다(PKCE).
+//! 구글·네이버·카카오·메타 로그인(데스크톱 앱 방식, OpenID Connect). 기본 브라우저에서 로그인하고 127.0.0.1 로 되돌아온다(PKCE).
 //!
-//! - 받는 범위는 구글은 openid, email, profile, 네이버는 openid 뿐이다. 메일, 드라이브 같은 자료에는 손대지 않는다
+//! - 받는 범위는 구글은 openid, email, profile, 나머지는 openid 뿐이다. 메일, 드라이브 같은 자료에는 손대지 않는다
 //! - 갱신 토큰만 운영체제 보관소에 둔다. ID 토큰은 메모리에만 둔다
 //! - 한 번 로그인하면 갱신 토큰으로 계속 자동 로그인한다. 구글 쪽 앱 상태가 Testing 이면
 //!   갱신 토큰이 7일 뒤 만료되므로 앱을 「프로덕션」으로 게시해야 한다
@@ -14,18 +14,30 @@ use crate::util;
 
 #[derive(Debug, Clone)]
 pub struct Provider {
-    /// google | naver
+    /// 로그인 서비스(store::IDPS 의 key)
     pub kind: &'static str,
     pub auth_url: String,
     pub token_url: String,
     pub client_id: String,
     /// 구글 데스크톱 앱 클라이언트는 토큰 교환에 이 값도 요구한다. 소스에 넣지 않고 보관소나 빌드 환경에서 받는다
     pub client_secret: Option<String>,
+    /// 127.0.0.1 로 바로 되돌려 주지 않는 서비스가 거쳐 갈 https 주소. 비면 바로 되돌아온다
+    pub bounce: String,
 }
 
 pub struct Tokens {
     pub id_token: String,
     pub refresh_token: Option<String>,
+}
+
+/// 갱신 토큰을 주지 않는 서비스의 첫 로그인 토큰. 연결 서비스에서 이어 붙기 표를 받으면 표로 바꿔 둔다
+pub const ONCE: &str = "once:";
+
+impl Tokens {
+    /// 보관소에 둘 값
+    pub fn lasting(&self, p: &Provider) -> Option<String> {
+        self.refresh_token.clone().or_else(|| crate::store::idp(p.kind).once.then(|| format!("{ONCE}{}", self.id_token)))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,6 +90,13 @@ fn post_form(p: &Provider, mut form: Vec<(&str, String)>) -> Result<Tokens, Refr
 
 /// 갱신 토큰으로 새 ID 토큰을 받는다(블로킹)
 pub fn refresh(p: &Provider, refresh_token: &str) -> Result<Tokens, RefreshError> {
+    let as_is = |t: &str| Ok(Tokens { id_token: t.to_string(), refresh_token: None });
+    if refresh_token.starts_with(crate::proto::KEEP) {
+        return as_is(refresh_token);
+    }
+    if let Some(t) = refresh_token.strip_prefix(ONCE) {
+        return if crate::agent::jwt_exp(t) > util::now_secs() { as_is(t) } else { Err(RefreshError::Expired) };
+    }
     post_form(p, vec![("grant_type", "refresh_token".into()), ("refresh_token", refresh_token.to_string())])
 }
 
@@ -87,18 +106,17 @@ fn loopback(port: u16) -> String {
 
 /// 로그인 주소를 만든다
 fn auth_url(p: &Provider, redirect: &str, state: &str, challenge: &str, nonce: &str, hint: &str) -> String {
-    let naver = p.kind == "naver";
     let mut url = format!(
         "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256&nonce={}",
         p.auth_url,
         util::pct(&p.client_id),
         util::pct(redirect),
-        util::pct(if naver { "openid" } else { "openid email profile" }),
+        util::pct(crate::store::idp(p.kind).scope),
         util::pct(state),
         util::pct(challenge),
         util::pct(nonce),
     );
-    if !naver {
+    if p.kind == "google" {
         // 구글에서 갱신 토큰을 받으려면 필요하다
         url.push_str("&access_type=offline&prompt=consent");
     }
@@ -127,7 +145,7 @@ pub struct Attempt {
 /// 로그인을 시작한다. redirect 는 로그인 서비스에 등록한 되돌아올 주소다
 pub fn begin(p: &Provider, redirect: &str, hint: &str) -> Result<Attempt, String> {
     if p.client_id.is_empty() {
-        return Err(format!("{} 클라이언트 ID 가 설정되지 않았습니다. 로그인 앱 등록이 끝나면 쓸 수 있습니다", crate::store::provider_label(p.kind)));
+        return Err(format!("{} 로그인은 준비 중입니다", crate::store::idp(p.kind).label));
     }
     util::require_tls(&p.auth_url, "로그인")?;
     let state = util::rand_token();
@@ -207,12 +225,12 @@ impl Attempt {
     }
 }
 
-/// 되돌아올 문(127.0.0.1)을 연다. 네이버는 등록한 포트만 쓸 수 있다
+/// 되돌아올 문(127.0.0.1)을 연다
 pub async fn listen(p: &Provider) -> Result<(TcpListener, String), String> {
-    let want = if p.kind == "naver" { crate::store::NAVER_CALLBACK_PORT } else { 0 };
+    let want = crate::store::idp(p.kind).port;
     let listener = TcpListener::bind(("127.0.0.1", want)).await.map_err(|e| format!("되돌아올 주소를 열지 못했습니다(포트 {want}): {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    Ok((listener, loopback(port)))
+    Ok((listener, if p.bounce.is_empty() { loopback(port) } else { p.bounce.clone() }))
 }
 
 /// 브라우저 로그인을 한다. open 은 주소를 기본 브라우저로 여는 함수다. 5분 안에 끝나지 않으면 그만둔다
@@ -224,22 +242,21 @@ pub async fn login(p: &Provider, hint: &str, open: impl FnOnce(&str)) -> Result<
     a.finish(p, code).await
 }
 
-/// 클라이언트 ID 로 쓸 수 있는 글자만 받는다. 잘못 적힌 목록이 로그인 주소에 섞이지 않게 한다
-fn clean_id(v: &serde_json::Value) -> String {
-    let s = v.as_str().unwrap_or("").trim();
-    let ok = s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-    if ok { s.to_string() } else { String::new() }
-}
-
-/// 홈페이지에 적힌 클라이언트 ID 를 받는다(블로킹). (구글, 네이버)
-pub fn fetch_ids(url: &str) -> Result<(String, String), String> {
-    util::require_tls(url, "로그인 설정")?;
-    let mut r = crate::idp::http(url).get(url).call().map_err(|e| format!("로그인 설정을 받지 못했습니다: {e}"))?;
-    if r.status().as_u16() != 200 {
-        return Err(format!("로그인 설정을 받지 못했습니다(HTTP {})", r.status().as_u16()));
+/// 사람이 로그인하기 전까지를 실제 로그인 서버로 확인한다(블로킹). 아무것도 저장하지 않는다
+/// 구글은 모르는 ID 면 계정 고르기 대신 오류 쪽으로 보내고, 보안 값이 틀리면 코드보다 그것을 먼저 거절한다
+pub fn check(p: &Provider) -> Result<(), String> {
+    let a = begin(p, &loopback(47098), "")?;
+    let r = crate::idp::http(&a.url).get(&a.url).config().max_redirects(0).max_redirects_will_error(false).build().call().map_err(|e| format!("로그인 서버에 닿지 못했습니다: {e}"))?;
+    let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !(300..400).contains(&r.status().as_u16()) || to.contains("/oauth/error") {
+        return Err(format!("로그인 서버가 이 클라이언트 ID 를 받지 않습니다(HTTP {})", r.status().as_u16()));
     }
-    let v: serde_json::Value = r.body_mut().read_json().map_err(|e| format!("로그인 설정을 읽지 못했습니다: {e}"))?;
-    Ok((clean_id(&v["google"]), clean_id(&v["naver"])))
+    let form = vec![("grant_type", "authorization_code".to_string()), ("code", "check".to_string()), ("code_verifier", a.verifier.clone()), ("redirect_uri", a.redirect.clone())];
+    match post_form(p, form) {
+        Err(RefreshError::Expired) => Ok(()),
+        Err(RefreshError::Temporary(m)) => Err(m),
+        _ => Err("로그인 서버가 뜻밖의 답을 했습니다".into()),
+    }
 }
 
 /// 기본 브라우저로 주소를 연다
@@ -277,7 +294,7 @@ mod tests {
 
     #[test]
     fn auth_url_has_pkce_and_minimal_scope() {
-        let p = Provider { kind: "google", auth_url: "https://example.test/auth".into(), token_url: String::new(), client_id: "cid".into(), client_secret: None };
+        let p = Provider { kind: "google", auth_url: "https://example.test/auth".into(), token_url: String::new(), client_id: "cid".into(), client_secret: None, bounce: String::new() };
         let u = auth_url(&p, &loopback(5000), "st", "ch", "nn", "");
         assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback"));
         assert!(u.contains("code_challenge=ch") && u.contains("code_challenge_method=S256"));
@@ -285,15 +302,15 @@ mod tests {
         assert!(u.contains("access_type=offline"));
         assert!(!u.contains("login_hint"));
         assert!(u.contains("nonce=nn"));
-        let n = Provider { kind: "naver", ..p };
-        let u = auth_url(&n, &loopback(crate::store::NAVER_CALLBACK_PORT), "st", "ch", "nn", "");
+        let n = Provider { kind: "kakao", ..p };
+        let u = auth_url(&n, &loopback(crate::store::CALLBACK_PORT), "st", "ch", "nn", "");
         assert!(u.contains("scope=openid&") && u.contains("code_challenge_method=S256") && u.contains("127.0.0.1%3A47099%2Fcallback"), "{u}");
         assert!(!u.contains("access_type") && !u.contains("prompt="));
     }
 
     #[test]
     fn app_link_return_is_checked() {
-        let p = Provider { kind: "google", auth_url: "https://example.test/auth".into(), token_url: String::new(), client_id: "cid".into(), client_secret: None };
+        let p = Provider { kind: "google", auth_url: "https://example.test/auth".into(), token_url: String::new(), client_id: "cid".into(), client_secret: None, bounce: String::new() };
         let back = "com.googleusercontent.apps.cid:/oauth2redirect";
         let a = begin(&p, back, "").unwrap();
         assert_eq!(a.code_from(&format!("{back}?state={}&code=a%2Fb", a.state)).unwrap(), "a/b");

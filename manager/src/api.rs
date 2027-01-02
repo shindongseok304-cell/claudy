@@ -70,6 +70,7 @@ impl AppState {
         }
         st.notes = notes;
         st.apply_tunnel();
+        st.link.resume(&st.dd.dir);
         st.link.apply(&st.dd.dir);
         // 준비될 때까지 기다리므로 창이 뜨는 것을 막지 않게 따로 띄운다
         let (r, d) = (st.remote.clone(), st.dd.dir.clone());
@@ -121,6 +122,7 @@ impl AppState {
         self.hosts_mtime = mtime(&path);
         match model::load(&path) {
             Ok(Some(m)) => {
+                crate::routes::write(&self.dd.dir, &m.hosts);
                 self.model = Some(m);
                 self.load_error = None;
             }
@@ -140,6 +142,7 @@ impl AppState {
         model::save_with(&path, &m, !self.backed_up)?;
         self.backed_up = true;
         self.hosts_mtime = mtime(&path);
+        crate::routes::write(&self.dd.dir, &m.hosts);
         self.model = Some(m);
         if self.behavior.tunnel_enabled {
             self.apply_tunnel();
@@ -161,10 +164,14 @@ pub fn host_json(h: &Host) -> Value {
         "identity_file": h.identity_file,
         "accept_new_host_key": h.accept_new_host_key,
         "claude_permissions": h.claude_permissions,
+        "link": h.link().map(|l| l.0).unwrap_or(""),
+        "link_via": h.link().map(|l| l.1).unwrap_or(""),
         "startup": h.startup,
         "run_as_root": h.run_as_root,
         "jump": h.jump,
         "desktop": h.desktop,
+        "synced": h.synced(),
+        "alias": h.alias(),
     })
 }
 
@@ -287,8 +294,14 @@ fn cmd_hosts_delete(st: &mut AppState, args: &Value) -> Result<Value, String> {
         return Ok(json!({"saved": false, "message": "PC는 최소 한 개가 있어야 합니다."}));
     }
     let before = next.hosts.len();
-    next.hosts.retain(|h| h.name != name);
-    if next.hosts.len() == before {
+    // 계정에 있는 장치면 비동기화 리스트에서만 뺀다. 동기화 리스트와 모드에서는 계속 쓴다
+    let devices = crate::link::status(&st.dd.dir)["devices"].take();
+    let known = |k: &str| devices.as_array().is_some_and(|l| l.iter().any(|d| d["public"] == k));
+    let kept = next.hosts.iter_mut().find(|h| h.name == name && !h.synced() && h.link().is_some_and(|l| known(l.0))).map(|h| h.sync()).is_some();
+    if !kept {
+        next.hosts.retain(|h| h.name != name);
+    }
+    if !kept && next.hosts.len() == before {
         return Err(format!("PC를 찾을 수 없습니다: {name}"));
     }
     st.save_model(next)?;
@@ -421,25 +434,68 @@ fn parse_date(args: &Value) -> NaiveDate {
 
 const LOG_LIMIT: usize = 500;
 
+fn link_log(st: &AppState) -> String {
+    fs::read(st.dd.dir.join("link").join("link.log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+fn log_row(l: logs::LogLine) -> Value {
+    json!({"t": l.time, "tool": l.tool, "host": l.host, "code": l.exit_code, "dur": l.duration_ms, "cmd": l.text, "denied": l.denied, "sid": l.sid, "s": l.start, "e": l.end, "in": l.incoming})
+}
+
 fn cmd_logs_day(st: &AppState, args: &Value) -> Result<Value, String> {
-    let date = parse_date(args);
-    let query = arg_str(args, "query");
-    let path = logs::file_for(&st.dd.logs_dir(), date);
-    let Some(raw) = logs::read_raw(&path) else {
-        return Ok(json!({"exists": false, "rows": [], "total": 0, "truncated": false}));
-    };
-    // 최근 기록이 위로 오도록 거꾸로 훑는다
-    let all: Vec<logs::LogLine> =
-        raw.iter().rev().filter(|r| logs::matches(r, &query)).filter_map(|r| logs::parse_line(r)).collect();
+    let all = logs::day(&st.dd.logs_dir(), &link_log(st), parse_date(args), &arg_str(args, "query"));
     let total = all.len();
-    let rows: Vec<Value> = all
-        .into_iter()
-        .take(LOG_LIMIT)
-        .map(|l| {
-            json!({"t": l.time, "tool": l.tool, "host": l.host, "code": l.exit_code, "dur": l.duration_ms, "cmd": l.text, "denied": l.denied, "sid": l.sid, "s": l.start, "e": l.end})
-        })
-        .collect();
-    Ok(json!({"exists": true, "rows": rows, "total": total, "truncated": total > LOG_LIMIT}))
+    let rows: Vec<Value> = all.into_iter().take(LOG_LIMIT).map(log_row).collect();
+    Ok(json!({"exists": total > 0, "rows": rows, "total": total, "truncated": total > LOG_LIMIT}))
+}
+
+/// 날마다의 건수와 실패, 시각마다의 건수와 실패. 달력이 쓴다
+fn cmd_logs_range(st: &AppState, args: &Value) -> Result<Value, String> {
+    let date = |k: &str| NaiveDate::parse_from_str(&arg_str(args, k), "%Y-%m-%d").map_err(|_| "날짜가 올바르지 않습니다".to_string());
+    let (from, to) = (date("from")?, date("to")?);
+    let link = link_log(st);
+    let mut out = serde_json::Map::new();
+    for d in from.iter_days().take_while(|d| *d <= to).take(62) {
+        let mut hours = std::collections::BTreeMap::<u32, [u32; 2]>::new();
+        let (mut n, mut bad) = (0u32, 0u32);
+        for l in logs::day(&st.dd.logs_dir(), &link, d, "").iter().filter(|l| l.counts()) {
+            let h = hours.entry(l.time.get(..2).and_then(|h| h.parse().ok()).unwrap_or(0)).or_default();
+            let b = l.failed() as u32;
+            (n, bad, h[0], h[1]) = (n + 1, bad + b, h[0] + 1, h[1] + b);
+        }
+        if n > 0 {
+            out.insert(d.to_string(), json!({"n": n, "bad": bad, "h": hours}));
+        }
+    }
+    Ok(json!({"days": out}))
+}
+
+/// 날짜를 가리지 않고 최근 것부터
+fn cmd_logs_recent(st: &AppState, args: &Value) -> Result<Value, String> {
+    let (link, query, dir) = (link_log(st), arg_str(args, "query"), st.dd.logs_dir());
+    let mut rows = Vec::new();
+    for d in logs::days(&dir, &link) {
+        for l in logs::day(&dir, &link, d, &query) {
+            let mut v = log_row(l);
+            v["d"] = json!(d.to_string());
+            rows.push(v);
+        }
+        if rows.len() > LOG_LIMIT {
+            break;
+        }
+    }
+    let more = rows.len() > LOG_LIMIT;
+    rows.truncate(LOG_LIMIT);
+    Ok(json!({"exists": !rows.is_empty(), "total": rows.len(), "rows": rows, "truncated": more}))
+}
+
+/// 이 PC 에 남은 접속 기록을 지운다
+fn cmd_logs_clear(st: &AppState) -> Result<Value, String> {
+    for d in logs::days(&st.dd.logs_dir(), "") {
+        fs::remove_file(logs::file_for(&st.dd.logs_dir(), d)).map_err(|e| format!("지우지 못했습니다: {e}"))?;
+    }
+    let _ = fs::remove_file(st.dd.dir.join("link").join("link.log"));
+    Ok(Value::Null)
 }
 
 fn cmd_jobs_list(st: &AppState) -> Result<Value, String> {
@@ -534,6 +590,10 @@ fn cmd_behavior_set(st: &mut AppState, args: &Value) -> Result<Value, String> {
     }
     if let Some(v) = args.get("autostart").and_then(Value::as_bool) {
         b.autostart = v;
+        b.autostart_chosen = true;
+    }
+    if args.get("signedIn").and_then(Value::as_bool) == Some(true) && !b.autostart_chosen {
+        b.autostart = true;
     }
     if let Some(v) = args.get("tunnel").and_then(Value::as_bool) {
         b.tunnel_enabled = v;
@@ -622,7 +682,7 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             if args.get("reload").and_then(Value::as_bool) == Some(true) && mtime(&path) != s.hosts_mtime {
                 s.load_hosts();
             }
-            Ok(json!({"hosts": hosts_value(&s), "error": s.load_error, "notes": s.notes, "security": s.model.as_ref().map(security_value)}))
+            Ok(json!({"hosts": hosts_value(&s), "error": s.load_error, "notes": s.notes, "security": s.model.as_ref().map(security_value), "phones": crate::link::phones(&s.dd.dir)}))
         }
         "hosts.save" => {
             let r = cmd_hosts_save(&mut lock(st), args);
@@ -630,6 +690,31 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
                 apply_terminal_bg(st);
             }
             r
+        }
+        // 비동기화 리스트의 별명. 이 PC 에만 둔다
+        "hosts.alias" => {
+            let mut s = lock(st);
+            let (name, public, alias) = (arg_str(args, "name"), arg_str(args, "public"), arg_str(args, "alias").trim().chars().take(40).collect::<String>());
+            if !public.is_empty() {
+                let mut l = crate::link::phones(&s.dd.dir);
+                for p in l.iter_mut().filter(|p| p["public"] == public.as_str()) {
+                    p["name"] = json!(alias);
+                }
+                crate::link::save_phones(&s.dd.dir, &l)?;
+            } else {
+                let mut m = need_model(&mut s)?.clone();
+                m.hosts.iter_mut().find(|h| h.name == name).ok_or_else(|| format!("PC를 찾을 수 없습니다: {name}"))?.set_alias(&alias);
+                s.save_model(m)?;
+            }
+            Ok(json!({"hosts": hosts_value(&s), "phones": crate::link::phones(&s.dd.dir)}))
+        }
+        // 비동기화 리스트에서 휴대폰을 뺀다. 계정에는 그대로 남는다
+        "hosts.unphone" => {
+            let dir = lock(st).dd.dir.clone();
+            let mut l = crate::link::phones(&dir);
+            l.retain(|p| p["public"] != args["public"]);
+            crate::link::save_phones(&dir, &l)?;
+            Ok(json!(l))
         }
         "hosts.delete" => {
             let r = cmd_hosts_delete(&mut lock(st), args);
@@ -667,6 +752,24 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             let h = pick_host(&lock(st), args)?;
             cmd_host_trust(h)
         }
+        c if c.starts_with("phone.") => {
+            let dir = lock(st).dd.dir.clone();
+            let r = crate::phone::dispatch(&crate::link::dir(&dir), c, args);
+            // 화면은 열 때 한 번만 적는다
+            let tool = if c == "phone.send" { "files" } else if args["first"] == true { "remote" } else { "" };
+            if !tool.is_empty() {
+                logs::append(&dir.join("logs"), tool, &arg_str(args, "name"), r.is_ok());
+            }
+            r
+        }
+        "claude.check" => {
+            let h = pick_host(&lock(st), args)?;
+            Ok(crate::claude::check(&h))
+        }
+        "claude.install" => {
+            let h = pick_host(&lock(st), args)?;
+            crate::claude::install(&h)
+        }
         "claude.get" => cmd_claude_get(&lock(st), args),
         "claude.set" => cmd_claude_set(&mut lock(st), args),
         "security.get" => {
@@ -677,6 +780,9 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         "security.set" => cmd_security_set(&mut lock(st), args),
         "security.reset" => cmd_security_set(&mut lock(st), &json!({"list": []})),
         "logs.day" => cmd_logs_day(&lock(st), args),
+        "logs.range" => cmd_logs_range(&lock(st), args),
+        "logs.recent" => cmd_logs_recent(&lock(st), args),
+        "logs.clear" => cmd_logs_clear(&lock(st)),
         "jobs.list" => cmd_jobs_list(&lock(st)),
         "jobs.log" => cmd_jobs_log(&lock(st), args),
         "app.touch" => {
@@ -686,7 +792,7 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         c if c.starts_with("app.update") => crate::update::dispatch(st, c, args),
         "app.open_url" => {
             let url = arg_str(args, "url");
-            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") && url != "https://genealogypost.com/claudy/" {
+            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") {
                 return Err("열 수 없는 주소입니다".into());
             }
             open_url(&url)
@@ -742,6 +848,71 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             let name = crate::terminal::import_bg(&dir, std::path::Path::new(&arg_str(args, "path")))?;
             Ok(json!({"name": name}))
         }
+        // 접속한 PC 의 컴퓨터 이름을 적어 둔다. 같은 PC 로 가는 길을 한 줄로 묶고, 처음 접속한 PC 의 별명을 묻는 데 쓴다
+        "machines.get" => Ok(machines(&lock(st).dd.dir)),
+        "machines.meet" => {
+            let (h, dir) = {
+                let s = lock(st);
+                (pick_host(&s, args)?, s.dd.dir.clone())
+            };
+            let r = proc::can_connect(&h).map(|_| proc::run(&proc::name_cmd(&h)));
+            let name = r.ok().filter(|r| r.code == Some(0)).map(|r| computer(&r.out)).unwrap_or_default();
+            let g = lock(st);
+            let mut m = machines(&dir);
+            if !name.is_empty() {
+                m[&h.name]["machine"] = json!(name);
+            }
+            m[&h.name]["used"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+            save_machines(&dir, &m)?;
+            if let Some(x) = &g.model {
+                crate::routes::write(&dir, &x.hosts);
+            }
+            Ok(m)
+        }
+        // 등록한 서버가 지금 켜져 있는지 본다. 로그인한 장치는 중개 서버가 알려 주므로 묻지 않는다
+        "hosts.probe" => {
+            let (hosts, dir) = {
+                let s = lock(st);
+                (args["names"].as_array().into_iter().flatten().filter_map(|n| pick_host(&s, &json!({"name": n})).ok()).collect::<Vec<_>>(), s.dd.dir.clone())
+            };
+            let jobs: Vec<_> = hosts
+                .into_iter()
+                .filter(|h| proc::can_connect(h).is_ok())
+                .map(|h| {
+                    std::thread::spawn(move || {
+                        let r = proc::run(&proc::name_cmd(&h));
+                        let name = if r.code == Some(0) { computer(&r.out) } else { String::new() };
+                        (h.name.clone(), proc::reached(&r), name)
+                    })
+                })
+                .collect();
+            let done: Vec<_> = jobs.into_iter().filter_map(|j| j.join().ok()).collect();
+            let s = lock(st);
+            let (old, mut on) = (machines(&dir), json!({}));
+            let mut m = old.clone();
+            for (host, up, name) in done {
+                if !name.is_empty() {
+                    m[&host]["machine"] = json!(name);
+                }
+                on[host] = json!(up);
+            }
+            if m != old {
+                save_machines(&dir, &m)?;
+                if let Some(x) = &s.model {
+                    crate::routes::write(&dir, &x.hosts);
+                }
+            }
+            Ok(json!({"on": on, "machines": m}))
+        }
+        "machines.named" => {
+            let s = lock(st);
+            let mut m = machines(&s.dd.dir);
+            for n in args["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                m[n]["named"] = json!(true);
+            }
+            save_machines(&s.dd.dir, &m)?;
+            Ok(m)
+        }
         "terminal.open" => {
             let (h, hosts, dir) = {
                 let s = lock(st);
@@ -749,8 +920,10 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
             };
             // 호스트 설정을 고친 뒤 처음 여는 경우가 있어 프로필을 다시 만든다
             crate::terminal::apply(&dir, &crate::terminal::load(&dir), &hosts)?;
-            crate::terminal::open(&dir, &h, args.get("claude").and_then(Value::as_bool) == Some(true))?;
-            Ok(json!({"ok": true}))
+            let claude = args.get("claude").and_then(Value::as_bool) == Some(true);
+            let r = crate::terminal::open(&dir, &h, claude);
+            logs::append(&dir.join("logs"), if claude { "terminal_claude" } else { "terminal" }, &h.name, r.is_ok());
+            r.map(|_| json!({"ok": true}))
         }
         c if c.starts_with("files.") => {
             let (h, dir) = {
@@ -759,7 +932,13 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
                 (h, s.dd.dir.clone())
             };
             let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
-            crate::files::dispatch(c, h, o, args)
+            let host = h.as_ref().map(|h| h.name.clone()).unwrap_or_default();
+            let r = crate::files::dispatch(c, h, o, args);
+            // 같은 이름이 있어 되묻는 중이면 아직 보낸 것이 아니다
+            if c == "files.start" && !matches!(&r, Ok(v) if v["started"] == false) {
+                logs::append(&dir.join("logs"), "files", &host, r.is_ok());
+            }
+            r
         }
         c if c.starts_with("remote.") => {
             let (h, r, dir) = {
@@ -767,7 +946,12 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
                 (if c == "remote.open" { Some(pick_host(&s, args)?) } else { None }, s.remote.clone(), s.dd.dir.clone())
             };
             let o = h.as_ref().map(|h| crate::terminal::opts_for(&crate::terminal::load(&dir), &h.name)).unwrap_or_default();
-            crate::remote::dispatch(&r, &dir, c, h, o, args)
+            let host = h.as_ref().map(|h| h.name.clone());
+            let v = crate::remote::dispatch(&r, &dir, c, h, o, args);
+            if let Some(n) = host {
+                logs::append(&dir.join("logs"), "remote", &n, v.is_ok());
+            }
+            v
         }
         "terminal.fetch" => {
             let dir = lock(st).dd.dir.clone();
@@ -788,6 +972,59 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
+pub fn machines(dir: &std::path::Path) -> Value {
+    fs::read_to_string(dir.join("machines.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+fn save_machines(dir: &std::path::Path, m: &Value) -> Result<(), String> {
+    fs::write(dir.join("machines.json"), m.to_string()).map_err(|e| format!("저장하지 못했습니다: {e}"))
+}
+
+/// hostname 의 답에서 컴퓨터 이름만. 도메인은 뺀다
+fn computer(out: &str) -> String {
+    let n = out.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").split('.').next().unwrap_or("");
+    let ok = n.len() <= 64 && !n.eq_ignore_ascii_case("localhost") && n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if ok { n.to_string() } else { String::new() }
+}
+
+/// 앱이 켜져 있는 동안 연결된 PC 를 목록에 올린다
+pub fn spawn_link_hosts(st: Shared) {
+    std::thread::spawn(move || {
+        let mut last = Value::Null;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            // 연결 프로그램이 죽었으면 다시 띄운다
+            let (agent, dir) = {
+                let s = lock(&st);
+                (s.link.clone(), s.dd.dir.clone())
+            };
+            agent.keep(&dir);
+            let devices = crate::link::status(&dir)["devices"].take();
+            if devices != last {
+                sync_link_hosts(&st, &devices);
+                last = devices;
+            }
+        }
+    });
+}
+
+fn sync_link_hosts(st: &Shared, devices: &Value) {
+    let mut s = lock(st);
+    let dir = s.dd.dir.clone();
+    if mtime(&s.dd.hosts_file()) != s.hosts_mtime {
+        s.load_hosts();
+    }
+    let Some(mut m) = s.model.clone() else { return };
+    let (mut seen, before) = (crate::link::seen_hosts(&dir), m.hosts.len());
+    if crate::link::split(&dir, devices, &mut m.hosts, &seen, &machines(&dir)) && s.save_model(m.clone()).is_err() {
+        let _ = std::fs::remove_file(crate::link::phones_file(&dir));
+        return;
+    }
+    if crate::link::add_hosts(devices, &mut m.hosts, &mut seen) && (m.hosts.len() == before || s.save_model(m).is_ok()) {
+        crate::link::save_seen(&dir, &seen);
+    }
+}
+
 /// 승인한 기기를 호스트 목록에 올린다. 주소는 이 PC 의 통로 포트(127.0.0.1)다
 fn cmd_link_add_host(st: &Shared, args: &Value) -> Result<Value, String> {
     let dir = lock(st).dd.dir.clone();
@@ -798,7 +1035,7 @@ fn cmd_link_add_host(st: &Shared, args: &Value) -> Result<Value, String> {
         .and_then(|a| a.iter().find(|d| d["public"] == public.as_str()))
         .ok_or("기기를 찾을 수 없습니다")?;
     if dev["trusted"] != true {
-        return Err("먼저 기기를 승인하세요".into());
+        return Err("끊은 기기입니다. 「다시 연결」을 먼저 누르세요".into());
     }
     let port = dev["ports"]["ssh"].as_u64().ok_or("이 기기로 가는 통로 포트가 없습니다")?;
     let user = arg_str(args, "user");
@@ -965,6 +1202,17 @@ mod tests {
         let q = ok(&st, "logs.day", json!({"date": "2026-11-06", "query": "HELLO"}));
         assert_eq!(q["rows"].as_array().unwrap().len(), 1);
         assert_eq!(ok(&st, "logs.day", json!({"date": "2026-11-05"}))["exists"], false);
+        fs::create_dir_all(d.join("link")).unwrap();
+        let at = NaiveDate::from_ymd_opt(2026, 11, 7).unwrap().and_hms_opt(9, 0, 0).unwrap().and_local_timezone(Local).unwrap().timestamp();
+        fs::write(d.join("link").join("link.log"), format!("{at} 들어옴 시작 폰 (5189-d7c2-6b53) shell\n")).unwrap();
+        let r = ok(&st, "logs.range", json!({"from": "2026-11-01", "to": "2026-11-30"}));
+        assert_eq!((&r["days"]["2026-11-06"]["n"], &r["days"]["2026-11-06"]["bad"]), (&json!(2), &json!(1)));
+        assert_eq!(r["days"]["2026-11-07"]["h"]["9"], json!([1, 0]));
+        let all = ok(&st, "logs.recent", json!({}));
+        assert_eq!((&all["rows"][0]["host"], &all["rows"][0]["in"], &all["rows"][0]["d"]), (&json!("폰"), &json!(true), &json!("2026-11-07")));
+        assert_eq!(all["rows"].as_array().unwrap().len(), 3);
+        ok(&st, "logs.clear", json!({}));
+        assert_eq!(ok(&st, "logs.recent", json!({}))["exists"], false);
 
         fs::write(d.join("jobs").join("abc.json"), "{\"host\":\"pi\",\"kind\":\"claude\",\"started_at\":\"2026-11-06T01:02:03+09:00\",\"finished\":true,\"exit_code\":2}").unwrap();
         fs::write(d.join("jobs").join("abc.log"), "l1\nl2\n").unwrap();
@@ -981,6 +1229,10 @@ mod tests {
         let (st, h) = shared("beh");
         assert_eq!(ok(&st, "behavior.get", json!({}))["stealth"], false);
         ok(&st, "behavior.set", json!({"stealth": true}));
+        // 로그인하면 켜지되, 사용자가 끈 뒤에는 켜지 않는다
+        assert_eq!(ok(&st, "behavior.set", json!({"signedIn": true}))["autostart"], true);
+        assert_eq!(ok(&st, "behavior.set", json!({"autostart": false}))["autostart"], false);
+        assert_eq!(ok(&st, "behavior.set", json!({"signedIn": true}))["autostart"], false);
         let v = ok(&st, "behavior.set", json!({"autostart": true}));
         assert_eq!(v["stealth"], true);
         let t = fs::read_to_string(h.join(".claudy").join("manager.toml")).unwrap();

@@ -28,6 +28,8 @@ const INDEX_HTML: &str = include_str!("../ui/index.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../ui/fonts/Pretendard-Regular.woff2");
 const FONT_SEMIBOLD: &[u8] = include_bytes!("../ui/fonts/Pretendard-SemiBold.woff2");
 const THEMES_JS: &str = include_str!("../ui/themes.js");
+/// 메뉴 이름, 아이콘, 색, 공통 낱말. 휴대폰판도 같은 파일을 읽는다
+const UI_JS: &str = concat!("window.CLAUDY_UI=", include_str!("../../shared/ui.json"));
 
 const HOME_URL: &str = "claudy://localhost/index.html";
 
@@ -48,7 +50,7 @@ struct TrayMenu {
 }
 
 fn is_slow(cmd: &str) -> bool {
-    matches!(cmd, "host.test" | "host.install_key" | "host.run_startup" | "host.trust_key" | "logs.day" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open") || cmd.starts_with("app.update") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
+    matches!(cmd, "host.test" | "hosts.probe" | "host.install_key" | "host.run_startup" | "host.trust_key" | "jobs.list" | "jobs.log" | "terminal.fetch" | "terminal.open" | "claude.check" | "claude.install") || cmd.starts_with("phone.") || cmd.starts_with("app.update") || cmd.starts_with("logs.") || cmd.starts_with("link.") || cmd.starts_with("files.") || cmd.starts_with("remote.")
 }
 
 fn reply_text(r: Result<Value, String>) -> String {
@@ -99,6 +101,7 @@ fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         "/" | "/index.html" => ("text/html; charset=utf-8", Cow::Borrowed(INDEX_HTML.as_bytes())),
         "/fonts/Pretendard-Regular.woff2" => ("font/woff2", Cow::Borrowed(FONT_REGULAR)),
         "/fonts/Pretendard-SemiBold.woff2" => ("font/woff2", Cow::Borrowed(FONT_SEMIBOLD)),
+        "/ui.js" => ("text/javascript; charset=utf-8", Cow::Borrowed(UI_JS.as_bytes())),
         "/themes.js" => ("text/javascript; charset=utf-8", Cow::Borrowed(THEMES_JS.as_bytes())),
         p if p.starts_with("/bg/") => {
             let dir = claudy_manager::paths::home_dir().join(".claudy");

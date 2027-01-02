@@ -495,7 +495,7 @@ fn claude_flags(h: &Host) -> &'static str {
 }
 
 /// 접속 후 명령(ssh 만). 빈 줄과 주석은 뺀다
-fn startup_lines(h: &Host) -> Vec<&str> {
+pub fn startup_lines(h: &Host) -> Vec<&str> {
     if h.kind.trim() != "ssh" {
         return Vec::new();
     }
@@ -523,19 +523,23 @@ fn claude_sh(h: &Host) -> String {
         s.push_str(&format!("[ $ok = 1 ] && {{\n{}\n}} || ok=0\n", up.join(" &&\n")));
     }
     s.push_str(&format!(
-        "if [ $ok = 1 ]; then\n{}{}\n[ $? = 127 ] && echo 'Claude Code 를 찾지 못했습니다. 설치했는지, Claudy 의 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.'\nelse echo '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.'\nfi\nexec \"${{SHELL:-/bin/sh}}\" -l\n",
+        "if [ $ok = 1 ]; then\n{}{}\n[ $? = 127 ] && echo 'Claude Code 가 없습니다. Claudy 의 「연결」에서 「설치」를 누르거나, 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.'\nelse echo '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.'\nfi\nexec \"${{SHELL:-/bin/sh}}\" -l\n",
         sh_path(bin),
         claude_flags(h)
     ));
     s
 }
 
-/// 위 스크립트를 어떤 로그인 셸에서도 그대로 전해지는 한 줄로. 로그인 셸로 돌려 사용자의 PATH 를 쓴다
 fn claude_sh_line(h: &Host) -> String {
+    login_sh(&claude_sh(h))
+}
+
+/// 스크립트를 어떤 로그인 셸에서도 그대로 전해지는 한 줄로. 로그인 셸로 돌려 사용자의 PATH 를 쓴다
+pub fn login_sh(script: &str) -> String {
     use base64::Engine;
     let outer = format!(
         "CLAUDY_RUN={}; export CLAUDY_RUN\ncase \"$SHELL\" in */bash|*/zsh) S=$SHELL;; *) S=/bin/sh;; esac\nexec \"$S\" -lc 'eval \"$CLAUDY_RUN\"'\n",
-        crate::proc::sh_quote(&claude_sh(h))
+        crate::proc::sh_quote(script)
     );
     format!("/bin/sh -c 'eval \"$(echo {} | base64 -d)\"'", base64::engine::general_purpose::STANDARD.encode(outer))
 }
@@ -552,21 +556,45 @@ fn claude_ps(h: &Host) -> String {
         s.push_str(&format!("if ($ok) {{\n{l}\nif (-not $?) {{ $ok = $false }}\n}}\n"));
     }
     s.push_str(&format!(
-        "if (-not $ok) {{ Write-Host '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.' }}\nelseif (-not (Get-Command {b} -ErrorAction SilentlyContinue)) {{ Write-Host 'Claude Code 를 찾지 못했습니다. 설치했는지, Claudy 의 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.' }}\nelse {{ & {b}{} }}\n",
+        "if (-not $ok) {{ Write-Host '작업 폴더나 접속 후 명령에서 멈춰 Claude Code 를 열지 않았습니다.' }}\nelseif (-not (Get-Command {b} -ErrorAction SilentlyContinue)) {{ Write-Host 'Claude Code 가 없습니다. Claudy 의 「연결」에서 「설치」를 누르거나, 「Claude Code」 화면에 적은 실행 파일이 맞는지 보세요.' }}\nelse {{ & {b}{} }}\n",
         claude_flags(h),
         b = sq(bin)
     ));
     s
 }
 
+/// 접속 후 명령을 실행하고 셸로 남는 원격 명령. 없으면 빈 글(그냥 셸)
+pub fn startup_command(h: &Host) -> String {
+    let up = startup_lines(h);
+    if up.is_empty() {
+        String::new()
+    } else if h.remote_windows() {
+        format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&up.join("\n")))
+    } else {
+        format!("{}\nexec \"${{SHELL:-/bin/sh}}\" -l", up.join(" &&\n"))
+    }
+}
+
+/// 그 PC 에서 실행할 Claude Code 명령. 작업 폴더, 접속 후 명령, 권한 설정이 들어 있다
+pub fn claude_remote(h: &Host) -> String {
+    // 승인한 기기에는 그 PC 에 정해 둔 작업 폴더, 접속 후 명령, 권한으로 열게 한다
+    if h.link().is_some() && h.workdir.trim().is_empty() && startup_lines(h).is_empty() {
+        return "claudy:claude".into();
+    }
+    if h.remote_windows() || (h.kind.trim() != "ssh" && cfg!(windows)) {
+        format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&claude_ps(h)))
+    } else {
+        claude_sh_line(h)
+    }
+}
+
 /// 호스트에서 Claude Code 를 대화형으로 여는 명령줄. ssh 는 화면이 있는 접속(-t)으로 연다
 pub fn claude_command_line(h: &Host, o: &HostOpts) -> String {
-    let ps = |h: &Host| format!("powershell -NoLogo -NoExit -EncodedCommand {}", utf16_b64(&claude_ps(h)));
+    let remote = claude_remote(h);
     if h.kind.trim() != "ssh" {
-        return if cfg!(windows) { ps(h) } else { claude_sh_line(h) };
+        return remote;
     }
     let base = command_line_with(h, o);
-    let remote = if h.remote_windows() { ps(h) } else { claude_sh_line(h) };
     let remote = if cfg!(windows) { quote(&remote) } else { crate::proc::sh_quote(&remote) };
     format!("ssh -t{} {remote}", base.strip_prefix("ssh").unwrap_or(&base))
 }
@@ -985,7 +1013,7 @@ mod tests {
         assert!(!o.contains("RUN [") && o.contains("열지 않았습니다"), "{o}");
         h.workdir = String::new();
         h.claude = "claudy-no-such-claude".into();
-        assert!(run(&h).contains("찾지 못했습니다"));
+        assert!(run(&h).contains("Claude Code 가 없습니다"));
         let _ = fs::remove_dir_all(&d);
     }
 

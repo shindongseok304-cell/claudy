@@ -19,9 +19,16 @@ use crate::util;
 /// 바깥으로 나가는 HTTPS 요청기(운영체제 TLS). 오류 상태도 본문을 읽는다
 /// 주소가 이 PC 안이 아니면 https 만 쓴다(다른 주소로 넘겨질 때도 마찬가지)
 pub fn http(url: &str) -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    // 운영체제 TLS 는 운영체제의 인증 기관 목록을 쓴다. ureq 에 든 목록을 쓰면 Windows 가 고른 경로의 끝(GlobalSign Root CA)이 없어 구글에 닿지 못한다
+    let tls = if cfg!(feature = "native") {
+        TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier)
+    } else {
+        TlsConfig::builder().provider(TlsProvider::Rustls)
+    }
+    .build();
     let cfg = ureq::Agent::config_builder()
-        .tls_config(TlsConfig::builder().provider(if cfg!(feature = "native") { TlsProvider::NativeTls } else { TlsProvider::Rustls }).build())
+        .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
         .https_only(!util::is_loopback_url(url))
@@ -74,7 +81,8 @@ impl Verifier {
     }
 
     pub fn naver(client_id: &str) -> Verifier {
-        Verifier::new(crate::store::NAVER_JWKS, &[crate::store::NAVER_ISSUER.to_string()], client_id).named("naver")
+        let i = crate::store::idp("naver");
+        Verifier::new(i.jwks, &[i.issuer.to_string()], client_id).named(i.key)
     }
 
     pub fn named(mut self, provider: &str) -> Verifier {
@@ -160,11 +168,13 @@ pub struct MockOpts {
     pub no_email: bool,
     /// 갱신 응답에 로그인 토큰을 넣지 않는다
     pub refresh_without_id: bool,
+    /// 메타처럼 갱신 토큰을 주지 않는다
+    pub no_refresh: bool,
 }
 
 impl Default for MockOpts {
     fn default() -> Self {
-        MockOpts { audience: "mock-client".into(), id_ttl: 3600, refresh_ttl: None, rotate: false, no_email: false, refresh_without_id: false }
+        MockOpts { audience: "mock-client".into(), id_ttl: 3600, refresh_ttl: None, rotate: false, no_email: false, refresh_without_id: false, no_refresh: false }
     }
 }
 
@@ -278,9 +288,13 @@ fn mock_handle(st: &Mutex<MockState>, req: &Req) -> (u16, &'static str, Vec<u8>,
                 }
                 _ => return bad("unsupported_grant_type"),
             };
-            let rt = util::rand_token();
-            g.refresh.insert(rt.clone(), (sub.clone(), util::now_secs()));
-            json(serde_json::json!({ "id_token": g.id_token(&sub, Some(&nonce)), "access_token": "mock", "refresh_token": rt, "expires_in": g.opts.id_ttl, "token_type": "Bearer" }))
+            let mut v = serde_json::json!({ "id_token": g.id_token(&sub, Some(&nonce)), "access_token": "mock", "expires_in": g.opts.id_ttl, "token_type": "Bearer" });
+            if !g.opts.no_refresh {
+                let rt = util::rand_token();
+                g.refresh.insert(rt.clone(), (sub, util::now_secs()));
+                v["refresh_token"] = rt.into();
+            }
+            json(v)
         }
         _ => (404, "text/plain", b"not found".to_vec(), None),
     }

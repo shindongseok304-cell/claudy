@@ -285,6 +285,25 @@ pub fn proxy_command(v: &HostCfg) -> Result<String, String> {
     Ok(c)
 }
 
+/// 승인한 기기로 가는 ssh 의 옵션. 설정 앱(manager/src/link.rs)의 ssh_opts 와 같은 모양
+fn link_opts(dir: &std::path::Path, public: &str, via: &str) -> Result<Vec<String>, String> {
+    let ok = !public.is_empty()
+        && public.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+        && !via.starts_with('-')
+        && via.chars().all(|c| c.is_alphanumeric() || " .-_()".contains(c));
+    if !ok {
+        return Err("link 나 link_via 값이 올바르지 않다".into());
+    }
+    let st: serde_json::Value = std::fs::read_to_string(dir.join("status.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let exe = st["exe"].as_str().filter(|e| !e.is_empty() && !e.contains('"')).ok_or("기기 연결이 켜져 있지 않습니다. Claudy 설정 앱을 켜고 「계정」에서 로그인하세요")?;
+    let mut c = format!("\"{}\" dial {public}", exe.replace('%', "%%"));
+    if !via.is_empty() {
+        c.push_str(&format!(" \"{via}\""));
+    }
+    let l = ["StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null", "GlobalKnownHostsFile=/dev/null", "LogLevel=ERROR", &format!("ProxyCommand={c}")];
+    Ok(l.iter().flat_map(|o| ["-o".to_string(), o.to_string()]).collect())
+}
+
 /// ssh·scp 공통 접속 옵션과 「사용자@주소」. port_flag 는 ssh 가 -p, scp 가 -P 다
 pub fn ssh_base(host: &HostCfg, port_flag: &str) -> Result<(Vec<String>, String), String> {
     let (picked, alt_alias) = if host.jump_via.is_some() { (host.host.clone().unwrap_or_default(), None) } else { pick_addr(host) };
@@ -299,6 +318,10 @@ pub fn ssh_base(host: &HostCfg, port_flag: &str) -> Result<(Vec<String>, String)
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(k) = host.link.as_deref().filter(|k| !k.is_empty()) {
+        args.extend(link_opts(&crate::util::base_dir().join("link"), k, host.link_via.as_deref().unwrap_or(""))?);
+        return Ok((args, format!("{u}@{h}")));
+    }
     if host.accept_new_host_key() {
         args.push("-o".into());
         args.push("StrictHostKeyChecking=accept-new".into());
@@ -671,6 +694,8 @@ mod tests {
             run_as_root: None,
             desktop: None,
             jump: None,
+            link: None,
+            link_via: None,
             host_key_alias: None,
             alt_host: None,
             jump_via: None,
@@ -748,6 +773,17 @@ mod tests {
     }
 
     #[test]
+    fn linked_device_goes_through_the_agent() {
+        let d = std::env::temp_dir().join(format!("claudy-link-opts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(link_opts(&d, "AbC-_1", "").unwrap_err().contains("로그인"));
+        std::fs::write(d.join("status.json"), r#"{"exe":"/A b/claudy-link"}"#).unwrap();
+        assert_eq!(link_opts(&d, "AbC-_1", "서버 1").unwrap().last().unwrap(), "ProxyCommand=\"/A b/claudy-link\" dial AbC-_1 \"서버 1\"");
+        assert!(link_opts(&d, "a;b", "").is_err() && link_opts(&d, "a", "x\"y").is_err() && link_opts(&d, "a", "$(x)").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn jump_host_proxy() {
         let text = "[[host]]\nname='relay'\nkind='ssh'\nhost='10.0.0.5'\nuser='me'\nidentity_file='/k/id a'\n\n[[host]]\nname='w'\nkind='ssh'\nhost='127.0.0.1'\nport=22022\nuser='user'\nshell='powershell'\njump='relay'\nhost_key_alias='pc'\n";
         let mut cfg: crate::config::Config = toml::from_str(text).unwrap();
@@ -803,6 +839,8 @@ mod tests {
             run_as_root: None,
             desktop: None,
             jump: None,
+            link: None,
+            link_via: None,
             host_key_alias: None,
             alt_host: None,
             jump_via: None,

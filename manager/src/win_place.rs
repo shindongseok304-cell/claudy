@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::window::Window;
 
-pub const W: f64 = 760.0;
-pub const H: f64 = 600.0;
+pub const W: f64 = 1000.0;
+pub const H: f64 = 680.0;
 pub const MIN_W: f64 = 640.0;
 pub const MIN_H: f64 = 440.0;
 
