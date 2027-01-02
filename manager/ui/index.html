@@ -822,7 +822,7 @@ function netPage(){
 async function linkAct(el){
   const k=el.dataset.k,L=S.lk||{},d=lkDev(el.dataset.p);S.lkErr='';S.lkMsg='';
   try{
-    if(k==='login'){S.lkBusy='login';render(true);try{S.lk=await call('link.login',{provider:el.dataset.p})}finally{S.lkBusy=null}}
+    if(k==='login'){S.lkBusy='login';render(true);try{S.lk=await call('link.login',{provider:el.dataset.p})}finally{S.lkBusy=null}stayOn().catch(()=>{})}
     else if(k==='logout'){if(!await sure('로그아웃할까요?','다시 로그인할 때까지 같은 계정의 기기와 연결되지 않습니다.',T_('logout'),true))return;S.lk=await call('link.logout');S.orb=null}
     else if(k==='admit'&&d)S.lk=await call('link.admit',{key:d.public,on:(L.refused||[]).includes(d.public)});
     else if(k==='fonly'&&d)S.lk=await call('link.files_only',{key:d.public,on:!(L.files_only||[]).includes(d.public)});
@@ -1902,6 +1902,9 @@ window.addEventListener('focus',async()=>{
 /* 제목 아래로 글이 넘어가면 경계선을 보인다 */
 $('#view').addEventListener('scroll',e=>$('.main').classList.toggle('scrolled',e.target.scrollTop>4),{passive:true});
 
+/* 로그인되어 있으면 PC 를 다시 켠 뒤에도 이어지게 「시작 시 실행」을 켠다. 사용자가 끈 적이 있으면 그대로 둔다 */
+async function stayOn(){const L=await call('link.status');if(L.enabled&&S.beh&&!S.beh.autostart)S.beh=await call('behavior.set',{signedIn:true})}
+
 /* 시작 */
 (async function init(){
   try{
@@ -1915,6 +1918,7 @@ $('#view').addEventListener('scroll',e=>$('.main').classList.toggle('scrolled',e
   /* 이 PC 의 컴퓨터 이름은 미리 알아 둔다 */
   const me=S.hosts.find(h=>h.kind==='local');if(me&&!machineOf(me))call('machines.meet',{name:me.name}).then(m=>{S.mach=m;if(S.tab==='hosts'&&!S.F)render(true)}).catch(()=>{});
   setTimeout(async()=>{await updCheck(true);const U=S.upd;if(U&&U.newer&&!U.auto&&!U.skip)updAsk()},1500);
+  for(const t of [1000,20000])setTimeout(()=>stayOn().catch(()=>{}),t);
   let tk=0;const touch=()=>{const n=Date.now();if(n-tk>10000){tk=n;call('app.touch').catch(()=>{})}};
   document.addEventListener('pointerdown',touch,true);document.addEventListener('keydown',touch,true);
   setInterval(()=>{status();if(S.tab==='hosts'&&!document.hidden)probe();if(S.tab==='update'&&!document.hidden)updCheck(false);if(S.tab==='jobs')loadJobs(true).catch(()=>{});if(S.tab==='hosts'&&!S.F&&!S.D&&!document.hidden&&!$('#ask'))call('link.status').then(v=>{loadHosts().then(c=>{if(c&&S.tab==='hosts'&&!S.F&&!S.D&&!typing())render(true)}).catch(()=>{});const a=x=>JSON.stringify([x&&x.devices,x&&x.aliases,x&&x.name,x&&x.state]);if(a(v)!==a(S.lk)){S.lk=v;if(S.tab==='hosts'&&!S.F&&!S.D)render(true)}else S.lk=v}).catch(()=>{});if((S.tab==='link'||S.tab==='net')&&!S.lkBusy&&!typing())loadLink()},4000);

@@ -11,6 +11,8 @@ use toml::{Table, Value};
 pub struct Behavior {
     pub stealth_mode: bool,
     pub autostart: bool,
+    /// 사용자가 「시작 시 실행」을 직접 정했는지. 정하지 않았으면 로그인할 때 켠다(PC 를 다시 켜도 이어지게)
+    pub autostart_chosen: bool,
     /// 역방향 터널: 이 PC 의 SSH 를 경유 서버의 127.0.0.1:tunnel_remote_port 에 열어 둔다
     pub tunnel_enabled: bool,
     /// 터널을 여는 서버. hosts.toml 의 ssh 호스트 이름
@@ -35,6 +37,7 @@ impl Default for Behavior {
         Behavior {
             stealth_mode: false,
             autostart: false,
+            autostart_chosen: false,
             tunnel_enabled: false,
             tunnel_via: String::new(),
             tunnel_remote_port: DEFAULT_TUNNEL_REMOTE,
@@ -58,6 +61,7 @@ impl Behavior {
         Ok(Behavior {
             stealth_mode: b("stealth_mode"),
             autostart: b("autostart"),
+            autostart_chosen: b("autostart_chosen"),
             tunnel_enabled: b("tunnel_enabled"),
             tunnel_via: raw.get("tunnel_via").and_then(Value::as_str).unwrap_or("").to_string(),
             tunnel_remote_port: port("tunnel_remote_port", DEFAULT_TUNNEL_REMOTE),
@@ -74,6 +78,9 @@ impl Behavior {
         let mut t = self.raw.clone();
         t.insert("stealth_mode".into(), Value::Boolean(self.stealth_mode));
         t.insert("autostart".into(), Value::Boolean(self.autostart));
+        if self.autostart_chosen {
+            t.insert("autostart_chosen".into(), Value::Boolean(true));
+        }
         t.insert("tunnel_enabled".into(), Value::Boolean(self.tunnel_enabled));
         t.insert("tunnel_via".into(), Value::String(self.tunnel_via.clone()));
         t.insert("tunnel_remote_port".into(), Value::Integer(self.tunnel_remote_port as i64));

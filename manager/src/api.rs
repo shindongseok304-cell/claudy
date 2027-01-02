@@ -590,6 +590,10 @@ fn cmd_behavior_set(st: &mut AppState, args: &Value) -> Result<Value, String> {
     }
     if let Some(v) = args.get("autostart").and_then(Value::as_bool) {
         b.autostart = v;
+        b.autostart_chosen = true;
+    }
+    if args.get("signedIn").and_then(Value::as_bool) == Some(true) && !b.autostart_chosen {
+        b.autostart = true;
     }
     if let Some(v) = args.get("tunnel").and_then(Value::as_bool) {
         b.tunnel_enabled = v;
@@ -1225,6 +1229,10 @@ mod tests {
         let (st, h) = shared("beh");
         assert_eq!(ok(&st, "behavior.get", json!({}))["stealth"], false);
         ok(&st, "behavior.set", json!({"stealth": true}));
+        // 로그인하면 켜지되, 사용자가 끈 뒤에는 켜지 않는다
+        assert_eq!(ok(&st, "behavior.set", json!({"signedIn": true}))["autostart"], true);
+        assert_eq!(ok(&st, "behavior.set", json!({"autostart": false}))["autostart"], false);
+        assert_eq!(ok(&st, "behavior.set", json!({"signedIn": true}))["autostart"], false);
         let v = ok(&st, "behavior.set", json!({"autostart": true}));
         assert_eq!(v["stealth"], true);
         let t = fs::read_to_string(h.join(".claudy").join("manager.toml")).unwrap();
