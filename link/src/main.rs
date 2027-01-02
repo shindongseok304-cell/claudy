@@ -169,6 +169,11 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                 st.public = public.clone();
                 st.fingerprint = util::fingerprint(&public);
                 st.state = "실행기 꺼짐".into();
+                // 실행기가 한 번도 뜨지 않았으면(로그인 전) 저장된 설정을 그대로 보인다
+                let s = store.settings();
+                st.name = s.name();
+                st.accept_incoming = s.accept_incoming;
+                st.services = s.services;
             } else if util::now_secs().saturating_sub(st.updated) > 60 && st.state != "꺼짐" {
                 st.detail = format!("실행기가 응답하지 않습니다(마지막 상태 {})", st.state);
                 st.state = "실행기 꺼짐".into();
