@@ -242,6 +242,23 @@ pub fn fetch_ids(url: &str) -> Result<(String, String), String> {
     Ok((clean_id(&v["google"]), clean_id(&v["naver"])))
 }
 
+/// 사람이 로그인하기 전까지를 실제 로그인 서버로 확인한다(블로킹). 아무것도 저장하지 않는다
+/// 구글은 모르는 ID 면 계정 고르기 대신 오류 쪽으로 보내고, 보안 값이 틀리면 코드보다 그것을 먼저 거절한다
+pub fn check(p: &Provider) -> Result<(), String> {
+    let a = begin(p, &loopback(47098), "")?;
+    let r = crate::idp::http(&a.url).get(&a.url).config().max_redirects(0).max_redirects_will_error(false).build().call().map_err(|e| format!("로그인 서버에 닿지 못했습니다: {e}"))?;
+    let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !(300..400).contains(&r.status().as_u16()) || to.contains("/oauth/error") {
+        return Err(format!("로그인 서버가 이 클라이언트 ID 를 받지 않습니다(HTTP {})", r.status().as_u16()));
+    }
+    let form = vec![("grant_type", "authorization_code".to_string()), ("code", "check".to_string()), ("code_verifier", a.verifier.clone()), ("redirect_uri", a.redirect.clone())];
+    match post_form(p, form) {
+        Err(RefreshError::Expired) => Ok(()),
+        Err(RefreshError::Temporary(m)) => Err(m),
+        _ => Err("로그인 서버가 뜻밖의 답을 했습니다".into()),
+    }
+}
+
 /// 기본 브라우저로 주소를 연다
 pub fn open_browser(url: &str) {
     #[cfg(windows)]

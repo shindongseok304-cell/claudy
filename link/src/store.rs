@@ -46,6 +46,13 @@ pub fn provider_label(p: &str) -> &'static str {
 }
 
 /// 빌드할 때 넣은 값. 비어 있으면 없는 것으로 본다
+/// 쓸 클라이언트 ID. 프로그램에 든 값이 먼저다. 그 PC 에 잘못 저장된 값이 로그인을 막지 않게 한다.
+/// 로그인 주소를 따로 정했으면(시험) 저장된 값을 먼저 쓴다
+fn choose(built: &str, own: &str, found: &str, custom: bool) -> String {
+    let order = if custom { [own, found, built] } else { [built, own, found] };
+    order.into_iter().map(str::trim).find(|v| !v.is_empty()).unwrap_or("").to_string()
+}
+
 fn built(v: Option<&'static str>) -> String {
     v.unwrap_or("").trim().to_string()
 }
@@ -198,7 +205,12 @@ impl Settings {
         } else {
             (&self.client_id, &self.found_google, option_env!("CLAUDY_GOOGLE_CLIENT_ID"))
         };
-        [own, found].into_iter().map(|v| v.trim()).find(|v| !v.is_empty()).map(str::to_string).unwrap_or_else(|| built(env))
+        choose(&built(env), own, found, !self.auth_url.trim().is_empty())
+    }
+
+    /// 프로그램에 든 로그인 ID 를 쓰는지. 그러면 홈페이지에 묻지 않는다
+    pub fn has_built_client(&self) -> bool {
+        self.auth_url.trim().is_empty() && !built(option_env!("CLAUDY_GOOGLE_CLIENT_ID")).is_empty()
     }
 
     pub fn client(&self) -> String {
@@ -521,9 +533,20 @@ mod tests {
     }
 
     #[test]
+    fn built_client_beats_a_wrong_saved_one() {
+        assert_eq!(choose("good", "wrong", "old", false), "good");
+        assert_eq!(choose("good", "test", "", true), "test");
+        assert_eq!(choose("", "", "found", false), "found");
+        assert_eq!(choose("", "", "", false), "");
+    }
+
+    #[test]
     fn provider_picks_endpoints_and_client() {
         let mut s = Settings { client_id: "g".into(), naver_client_id: "n".into(), ..Settings::default() };
-        assert_eq!((s.provider(), s.client().as_str(), s.auth().as_str()), ("google", "g", GOOGLE_AUTH));
+        assert_eq!((s.provider(), s.auth().as_str()), ("google", GOOGLE_AUTH));
+        if !s.has_built_client() {
+            assert_eq!(s.client(), "g");
+        }
         s.provider = "naver".into();
         assert_eq!((s.provider(), s.client().as_str(), s.token().as_str()), ("naver", "n", NAVER_TOKEN));
         // 이전 판의 설정 파일(provider 없음)은 구글로 읽는다

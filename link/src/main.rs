@@ -25,6 +25,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
   service <이름> <포트|off> 받을 때 허용할 서비스(shell, ssh, rdp, desk)
   dial <공개 키> [PC 이름]  승인한 기기의 터미널·파일 통로를 표준 입출력에 잇는다(ssh 의 ProxyCommand)
   prepare                  쓸 수 있는 로그인 서비스를 확인한다
+  check                    로그인이 계정 고르기까지 가는지 실제 서버로 점검한다
   set <항목> <값>           relay, client-id, naver-client-id, auth-url, token-url, name, login-hint
   set-client-secret [naver] 구글(또는 네이버) 클라이언트 보안 값을 보관소에 저장(표준 입력 한 줄)
   reset-device              기기 키를 새로 만든다(등록 해제된 뒤 다시 등록)
@@ -156,6 +157,14 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
             Ok(())
         }
+        // 배포 전 점검. 사람이 계정을 고르기 직전까지 실제 서버로 확인한다
+        "check" => {
+            let p = agent::provider(&store, &store.settings());
+            println!("로그인 ID …{}", p.client_id.get(..24).unwrap_or(&p.client_id));
+            tokio::task::spawn_blocking(move || oauth::check(&p)).await.map_err(|e| e.to_string())??;
+            println!("로그인 준비 정상. 계정을 고르는 것부터는 사람이 합니다");
+            Ok(())
+        }
         "logout" => {
             store.secrets.delete(store::SECRET_REFRESH);
             store.log("로그아웃함");
@@ -188,8 +197,8 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         // 로그인 앱의 클라이언트 ID 를 받아 두고, 어느 로그인을 쓸 수 있는지 알려 준다
         "prepare" => {
             let url = std::env::var("CLAUDY_LOGIN_URL").unwrap_or_else(|_| store::LOGIN_URL.into());
-            let got = tokio::task::spawn_blocking(move || oauth::fetch_ids(&url)).await.map_err(|e| e.to_string())?;
             let mut s = store.settings();
+            let got = if s.has_built_client() { Ok((s.found_google.clone(), s.found_naver.clone())) } else { tokio::task::spawn_blocking(move || oauth::fetch_ids(&url)).await.map_err(|e| e.to_string())? };
             if let Ok((g, n)) = &got {
                 if (&s.found_google, &s.found_naver) != (g, n) {
                     s.found_google = g.clone();
