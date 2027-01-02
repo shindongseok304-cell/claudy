@@ -766,7 +766,7 @@ function linkPage(){
   return '<div class="mid"><div class="orbs">'+Object.keys(UI.logos).map(x=>orb(x,now,k)).join('')+'</div>'+
     grp('',card((on?kv(T_('id'),L.email||'로그인됨'):'')+kv(T_('link'),on?st:can?'연결되지 않음':S.lkp?'준비 중':'확인 중')))+
     (!on&&now&&can?'<div class="note">한 번에 한 계정만 연결합니다. 로그인하면 '+provName(now)+' 계정 대신 연결합니다.</div>':'')+
-    (can&&(!on||again)?glass(S.lkBusy==='login'?'브라우저에서 로그인하세요…':on?'다시 로그인':provName(k)+'로 로그인','login',col.primary,'data-p="'+k+'"'+(S.lkBusy?' disabled':'')):'')+
+    (can&&(!on||again)?glass(S.lkBusy==='login'?'브라우저에서 로그인하세요…':on?'다시 로그인':provName(k)+' 로그인','login',col.primary,'data-p="'+k+'"'+(S.lkBusy?' disabled':'')):'')+
     (on?glass(T_('logout'),'logout',col.danger):'')+
     (S.lkErr||L.detail||!can&&P.error?'<div class="msg" style="margin-top:12px">'+esc(S.lkErr||L.detail||P.error)+'</div>':'')+'</div>';
 }
