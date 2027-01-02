@@ -61,19 +61,18 @@ claudy-link mock-idp --listen 127.0.0.1:<포트>
 
 ## 로그인 앱 등록과 켜기
 
-등록은 앱 소유자가 한다. 끝나면 아래 두 곳에 클라이언트 ID 를 적는 것으로 모든 PC 의 로그인이 켜진다.
+등록은 앱 소유자가 한 번만 한다. 설치하는 사람은 등록하지 않는다. 클라이언트 ID 는 공개되어도 되는 값이고 빌드할 때 프로그램에 넣는다.
 
-| | 구글 | 네이버 |
-|---|---|---|
-| 곳 | console.cloud.google.com 의 Google Auth Platform | developers.naver.com 의 애플리케이션 등록 |
-| 유형 | 클라이언트 만들기, 「데스크톱 앱」 | 네이버 로그인, 「PC 웹」 |
-| 주소 | 없음 | 서비스 URL https://genealogypost.com , Callback URL http://127.0.0.1:47099/callback |
-| 받는 값 | 클라이언트 ID 와 보안 비밀번호 | Client ID (Client Secret 은 쓰지 않아도 된다) |
-| 다른 사람도 쓰게 하려면 | 대상(Audience)에서 「앱 게시」 | 검수 요청. 그 전에는 멤버관리에 올린 계정만 된다 |
+| | 구글 | 네이버 | 카카오 | 메타 |
+|---|---|---|---|---|
+| 곳 | console.cloud.google.com | developers.naver.com | developers.kakao.com | developers.facebook.com |
+| 유형 | 「데스크톱 앱」 | 네이버 로그인, 「PC 웹」 | 카카오 로그인, OpenID Connect 켜기, 클라이언트 시크릿 끄기 | Facebook 로그인 |
+| 돌아올 주소 | 없음 | http://127.0.0.1:47099/callback | http://127.0.0.1:47099/callback | <연결 서비스>/cb |
+| 빌드 변수 | `CLAUDY_GOOGLE_CLIENT_ID`, `CLAUDY_GOOGLE_CLIENT_SECRET` | `CLAUDY_NAVER_CLIENT_ID` | `CLAUDY_KAKAO_CLIENT_ID` | `CLAUDY_META_CLIENT_ID` |
+| 다른 사람도 쓰게 하려면 | 「앱 게시」 | 검수 요청 | 공식 문서 확인 | 앱을 공개 모드로 |
 
-1. 홈페이지의 `wp-content/uploads/claudy/login.json` 에 `{"google": "…", "naver": "…"}` 로 적는다. 설정 앱의 「계정·기기」 화면이 열릴 때마다 읽는다. 휴대기기판은 `google_ios`, `google_web`(Android 가 쓰는 「웹」 유형), `naver` 를 읽는다.
-2. 중개 서버의 `/etc/claudy-relay.env` 에 같은 ID 를 적고 `systemctl start claudy-relay`. 구글은 PC, `google_ios`, `google_web` 의 ID 를 쉼표로 이어 적는다.
-3. 구글의 보안 비밀번호는 비공개 저장소의 비밀 값 `CLAUDY_GOOGLE_CLIENT_SECRET` 로 넣고 새 판을 만든다. login.json 과 중개 서버에는 적지 않는다.
+1. 빌드 변수는 비공개 저장소의 변수에, 구글의 보안 비밀번호만 비밀 값에 둔다. 휴대기기판은 `mobile/login.env` 에 적는다.
+2. 연결 서비스의 `cloud/logins.json` 에도 같은 ID 를 적고 `scripts/deploy_cloud.sh` 로 올린다. 구글은 PC, iOS, 웹의 ID 를 모두 적는다.
 
 ## 중개 서버 운영
 

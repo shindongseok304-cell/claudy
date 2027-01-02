@@ -792,7 +792,7 @@ pub fn dispatch(st: &Shared, cmd: &str, args: &Value) -> Result<Value, String> {
         c if c.starts_with("app.update") => crate::update::dispatch(st, c, args),
         "app.open_url" => {
             let url = arg_str(args, "url");
-            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") && url != "https://genealogypost.com/claudy/" {
+            if !url.starts_with("https://github.com/shindongseok304-cell/claudy/") {
                 return Err("열 수 없는 주소입니다".into());
             }
             open_url(&url)

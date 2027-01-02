@@ -1,6 +1,6 @@
-//! 업데이트. genealogypost 에 올린 판 목록을 보고 새 판을 알리고, 설치 파일을 받아 서버와 설정 앱을 바꾼다.
+//! 업데이트. GitHub 릴리스의 판 목록을 보고 새 판을 알리고, 설치 파일을 받아 서버와 설정 앱을 바꾼다.
 //! - 새 판이 있는지는 판 목록(FEED_URL)만 보고 정한다. 글이 올라가기 전에 알리지 않으려는 것이다
-//! - 설치 파일은 GitHub 릴리스에서 받는다. 판 목록의 서명이 맞고 크기와 SHA-256 이 목록과 같을 때만 푼다. 홈페이지와 GitHub 가 함께 뚫려도 서명 열쇠 없이는 설치되지 않는다
+//! - 설치 파일은 GitHub 릴리스에서 받는다. 판 목록의 서명이 맞고 크기와 SHA-256 이 목록과 같을 때만 푼다. GitHub 가 뚫려도 서명 열쇠 없이는 설치되지 않는다
 //! - 원격 화면, 터널, 기기 연결, 파일 전송을 쓰는 동안에는 자동으로 설치하지 않는다
 //! - 설정 앱 자신이 바뀌므로 교체는 따로 띄운 스크립트가 한다. 새 판이 켜지지 않으면 스크립트가 이전 판으로 되돌린다
 
@@ -19,7 +19,7 @@ use crate::api::Shared;
 mod sign;
 
 pub const REPO: &str = "shindongseok304-cell/claudy";
-pub const FEED_URL: &str = "https://genealogypost.com/wp-content/uploads/claudy/updates.json";
+pub const FEED_URL: &str = "https://github.com/shindongseok304-cell/claudy/releases/latest/download/updates.json";
 /// 판마다 달라진 점. 인터넷이 안 될 때도 보이도록 함께 담는다
 const BUILT_IN: &str = include_str!("../../packaging/updates.json");
 #[cfg(windows)]
@@ -415,7 +415,7 @@ pub fn verify(path: &Path, want: &FileInfo) -> Result<(), String> {
     if n == want.size && got == want.sha256 {
         Ok(())
     } else {
-        Err("받은 설치 파일이 genealogypost 에 적힌 것과 달라 설치하지 않았습니다".into())
+        Err("받은 설치 파일이 판 목록에 적힌 것과 달라 설치하지 않았습니다".into())
     }
 }
 

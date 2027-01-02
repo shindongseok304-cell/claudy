@@ -80,7 +80,7 @@ pub struct Status {
     pub state: String,
     pub detail: String,
     pub email: String,
-    /// 로그인에 쓰는 서비스(google | naver)
+    /// 로그인에 쓰는 서비스(store::IDPS 의 key)
     #[serde(default)]
     pub provider: String,
     pub relay: String,
@@ -151,8 +151,14 @@ pub fn jwt_exp(token: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// http 로 되돌려 주지 않는 로그인 서비스가 거쳐 갈 주소. 연결 서비스가 127.0.0.1 로 넘겨준다
+fn bounce(s: &Settings) -> String {
+    let via = crate::store::idp(s.provider()).via_cloud;
+    if via { format!("{}/cb", s.relay().replacen("ws", "http", 1)) } else { String::new() }
+}
+
 pub fn provider(store: &Store, s: &Settings) -> Provider {
-    Provider { kind: s.provider(), auth_url: s.auth(), token_url: s.token(), client_id: s.client(), client_secret: store.client_secret(s.provider()) }
+    Provider { kind: s.provider(), auth_url: s.auth(), token_url: s.token(), client_id: s.client(), client_secret: store.client_secret(s.provider()), bounce: bounce(s) }
 }
 
 fn revoked_path(store: &Store) -> std::path::PathBuf {
@@ -362,7 +368,7 @@ pub async fn run(store: Store, mut stop: watch::Receiver<bool>) -> Result<(), St
             continue;
         }
         if s.relay().is_empty() || s.client().is_empty() {
-            write_status(&store, &base_status(&store, &public, &s, "설정 필요", &format!("중개 서버 주소와 {} 클라이언트 ID 가 필요합니다", crate::store::provider_label(s.provider()))));
+            write_status(&store, &base_status(&store, &public, &s, "설정 필요", &format!("중개 서버 주소와 {} 클라이언트 ID 가 필요합니다", crate::store::idp(s.provider()).label)));
             if pause(&mut stop, 3).await {
                 break;
             }
@@ -565,10 +571,9 @@ async fn session(
     stop: &mut watch::Receiver<bool>,
 ) -> End {
     let url = format!("{}/v1/control", ctx.relay);
-    let ws = match tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str())).await {
-        Ok(Ok((ws, _))) => ws,
-        Ok(Err(e)) => return End::Reconnect(format!("중개 서버에 닿지 못했습니다: {e}")),
-        Err(_) => return End::Reconnect("중개 서버가 응답하지 않습니다".into()),
+    let ws = match util::open_ws(&url, &id_token).await {
+        Ok(ws) => ws,
+        Err(e) => return End::Reconnect(e),
     };
     let (mut tx, mut rx) = ws.split();
     // 로그인 갱신과 접속 사이에 바뀐 설정을 놓치지 않도록, 표시를 먼저 찍고 설정을 다시 읽는다
@@ -578,7 +583,7 @@ async fn session(
         return End::Changed;
     }
     settings = fresh;
-    let hello = ToRelay::Hello { v: crate::PROTOCOL, token: id_token.clone(), public: ctx.public.clone(), name: settings.name(), offers: settings.offers(), keep: false };
+    let hello = ToRelay::Hello { v: crate::PROTOCOL, token: id_token.clone(), public: ctx.public.clone(), name: settings.name(), offers: settings.offers(), keep: refresh_token.starts_with(oauth::ONCE) };
     if tx.send(Message::text(serde_json::to_string(&hello).unwrap_or_default())).await.is_err() {
         return End::Reconnect("중개 서버에 보내지 못했습니다".into());
     }
@@ -629,8 +634,13 @@ async fn session(
                 };
                 let Ok(m) = serde_json::from_str::<FromRelay>(text.as_str()) else { continue };
                 match m {
-                    FromRelay::Welcome { email, devices, aliases, .. } => {
+                    FromRelay::Welcome { email, devices, aliases, keep, .. } => {
                         welcomed = true;
+                        if !keep.is_empty() {
+                            let _ = ctx.store.secrets.set(crate::store::SECRET_REFRESH, keep.as_bytes());
+                            exp = 0;
+                            refresh_token = keep;
+                        }
                         if let Some(a) = aliases {
                             shared = true;
                             learn(&ctx.store, a);
@@ -668,7 +678,11 @@ async fn session(
                             let _ = r.send(Err(msg));
                         }
                     }
-                    FromRelay::KeepBad => {}
+                    // 표가 끝났다. 로그인을 지우면 바깥 고리가 다시 로그인하라고 알린다
+                    FromRelay::KeepBad => {
+                        let _ = ctx.store.secrets.set(crate::store::SECRET_REFRESH, oauth::ONCE.as_bytes());
+                        break End::Changed;
+                    }
                     FromRelay::Revoked => break End::Revoked,
                     FromRelay::Error { msg } => break End::Reconnect(msg),
                     FromRelay::Pong => {}
@@ -784,10 +798,7 @@ async fn listen(ctx: Arc<Ctx>, peer: String, service: String, port: u16) {
 
 async fn open_data(ctx: &Ctx, ch: &ChanInfo) -> Result<noise::Ws, String> {
     let url = format!("{}/v1/chan", ctx.relay);
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str()))
-        .await
-        .map_err(|_| "중개 서버가 응답하지 않습니다".to_string())?
-        .map_err(|e| format!("중개 서버에 닿지 못했습니다: {e}"))?;
+    let mut ws = util::open_ws(&url, &ch.id).await?;
     let join = Join { id: ch.id.clone(), token: ch.token.clone() };
     ws.send(Message::text(serde_json::to_string(&join).unwrap_or_default())).await.map_err(|e| e.to_string())?;
     Ok(ws)

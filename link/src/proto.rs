@@ -35,8 +35,7 @@ pub fn clean_alias(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(40).collect::<String>().trim_end().to_string()
 }
 
-/// 이어 붙기 표의 머리. ID 토큰과 헷갈리지 않는다
-pub const KEEP: &str = "keep:";
+pub use crate::route::KEEP;
 
 /// 기기 → 중개 서버
 #[derive(Debug, Clone, Serialize, Deserialize)]

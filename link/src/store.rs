@@ -14,18 +14,39 @@ pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
 pub const GOOGLE_JWKS: &str = "https://www.googleapis.com/oauth2/v3/certs";
 pub const GOOGLE_ISSUERS: [&str; 2] = ["https://accounts.google.com", "accounts.google.com"];
 
-// 네이버 로그인(OpenID Connect). https://nid.naver.com/.well-known/openid-configuration 의 값
-pub const NAVER_AUTH: &str = "https://nid.naver.com/oauth2/authorize";
-pub const NAVER_TOKEN: &str = "https://nid.naver.com/oauth2/token";
-pub const NAVER_JWKS: &str = "https://nid.naver.com/oauth2/jwks";
-pub const NAVER_ISSUER: &str = "https://nid.naver.com";
-/// 네이버는 등록한 Callback URL 과 같은 주소로만 되돌려 준다. 그래서 포트를 고정한다
-pub const NAVER_CALLBACK_PORT: u16 = 47099;
+/// 로그인 서비스 하나. 새 서비스는 아래 표에 한 줄을 더하고, 연결 서비스(cloud/wrangler.toml)의 LOGINS 에도 적는다
+pub struct Idp {
+    pub key: &'static str,
+    /// 화면에 쓰는 이름
+    pub label: &'static str,
+    pub auth: &'static str,
+    pub token: &'static str,
+    pub jwks: &'static str,
+    pub issuer: &'static str,
+    pub scope: &'static str,
+    /// 구글 데스크톱 앱 말고는 등록한 주소로만 되돌려 준다. 그래서 포트를 고정한다. 0 이면 아무 포트나
+    pub port: u16,
+    /// http 주소로는 되돌려 주지 않아 연결 서비스의 /cb 를 거친다
+    pub via_cloud: bool,
+    /// 갱신 토큰을 주지 않는다. 첫 로그인 토큰으로 연결 서비스의 이어 붙기 표를 받아 쓴다
+    pub once: bool,
+    built: Option<&'static str>,
+}
 
-/// 로그인 앱의 클라이언트 ID 를 적어 두는 곳. 등록이 끝나면 새 판을 내지 않아도 모든 PC 에서 로그인이 켜진다
-pub const LOGIN_URL: &str = "https://genealogypost.com/wp-content/uploads/claudy/login.json";
+pub const CALLBACK_PORT: u16 = 47099;
 
-pub const PROVIDERS: [&str; 2] = ["google", "naver"];
+// 네이버·카카오는 각 서비스의 /.well-known/openid-configuration, 메타는 Facebook 로그인의 OIDC 문서에 적힌 값이다
+pub static IDPS: [Idp; 4] = [
+    Idp { key: "google", label: "구글", auth: GOOGLE_AUTH, token: GOOGLE_TOKEN, jwks: GOOGLE_JWKS, issuer: GOOGLE_ISSUERS[0], scope: "openid email profile", port: 0, via_cloud: false, once: false, built: option_env!("CLAUDY_GOOGLE_CLIENT_ID") },
+    Idp { key: "naver", label: "네이버", auth: "https://nid.naver.com/oauth2/authorize", token: "https://nid.naver.com/oauth2/token", jwks: "https://nid.naver.com/oauth2/jwks", issuer: "https://nid.naver.com", scope: "openid", port: CALLBACK_PORT, via_cloud: false, once: false, built: option_env!("CLAUDY_NAVER_CLIENT_ID") },
+    Idp { key: "kakao", label: "카카오", auth: "https://kauth.kakao.com/oauth/authorize", token: "https://kauth.kakao.com/oauth/token", jwks: "https://kauth.kakao.com/.well-known/jwks.json", issuer: "https://kauth.kakao.com", scope: "openid", port: CALLBACK_PORT, via_cloud: false, once: false, built: option_env!("CLAUDY_KAKAO_CLIENT_ID") },
+    Idp { key: "meta", label: "메타", auth: "https://www.facebook.com/dialog/oauth", token: "https://graph.facebook.com/oauth/access_token", jwks: "https://www.facebook.com/.well-known/oauth/openid/jwks/", issuer: "https://www.facebook.com", scope: "openid", port: CALLBACK_PORT, via_cloud: true, once: true, built: option_env!("CLAUDY_META_CLIENT_ID") },
+];
+
+/// 모르는 이름이면 구글
+pub fn idp(key: &str) -> &'static Idp {
+    IDPS.iter().find(|i| i.key == key.trim()).unwrap_or(&IDPS[0])
+}
 
 /// 받는 쪽이 내줄 수 있는 서비스 이름. 이 밖의 이름은 거절한다
 pub const SERVICES: [&str; 4] = ["ssh", "rdp", "desk", SHELL];
@@ -40,19 +61,7 @@ pub const SECRET_REFRESH: &str = "refresh_token";
 pub const SECRET_CLIENT: &str = "client_secret";
 pub const SECRET_NAVER_CLIENT: &str = "naver_client_secret";
 
-/// 화면에 쓰는 로그인 서비스 이름
-pub fn provider_label(p: &str) -> &'static str {
-    if p == "naver" { "네이버" } else { "구글" }
-}
-
 /// 빌드할 때 넣은 값. 비어 있으면 없는 것으로 본다
-/// 쓸 클라이언트 ID. 프로그램에 든 값이 먼저다. 그 PC 에 잘못 저장된 값이 로그인을 막지 않게 한다.
-/// 로그인 주소를 따로 정했으면(시험) 저장된 값을 먼저 쓴다
-fn choose(built: &str, own: &str, found: &str, custom: bool) -> String {
-    let order = if custom { [own, found, built] } else { [built, own, found] };
-    order.into_iter().map(str::trim).find(|v| !v.is_empty()).unwrap_or("").to_string()
-}
-
 fn built(v: Option<&'static str>) -> String {
     v.unwrap_or("").trim().to_string()
 }
@@ -102,12 +111,7 @@ pub struct Settings {
     /// 네이버 애플리케이션 Client ID
     #[serde(default)]
     pub naver_client_id: String,
-    /// 홈페이지의 login.json 에서 받아 둔 클라이언트 ID(공개해도 되는 값). 위의 두 값이 비어 있을 때 쓴다
-    #[serde(default)]
-    pub found_google: String,
-    #[serde(default)]
-    pub found_naver: String,
-    /// 로그인에 쓰는 서비스. google(기본) | naver
+    /// 로그인에 쓰는 서비스(IDPS 의 key). 비면 구글
     #[serde(default)]
     pub provider: String,
     #[serde(default)]
@@ -145,8 +149,6 @@ impl Default for Settings {
             relay_url: String::new(),
             client_id: String::new(),
             naver_client_id: String::new(),
-            found_google: String::new(),
-            found_naver: String::new(),
             provider: String::new(),
             auth_url: String::new(),
             token_url: String::new(),
@@ -196,21 +198,21 @@ impl Settings {
     }
 
     pub fn provider(&self) -> &'static str {
-        if self.provider.trim() == "naver" { "naver" } else { "google" }
+        idp(&self.provider).key
     }
 
+    /// 쓸 클라이언트 ID. 프로그램에 든 값이 먼저다. 그 PC 에 잘못 저장된 값이 로그인을 막지 않게 한다.
+    /// 로그인 주소를 따로 정했으면(시험) 저장된 값을 먼저 쓴다
     pub fn client_of(&self, provider: &str) -> String {
-        let (own, found, env) = if provider == "naver" {
-            (&self.naver_client_id, &self.found_naver, option_env!("CLAUDY_NAVER_CLIENT_ID"))
-        } else {
-            (&self.client_id, &self.found_google, option_env!("CLAUDY_GOOGLE_CLIENT_ID"))
+        let own = match provider {
+            "google" => &self.client_id,
+            "naver" => &self.naver_client_id,
+            _ => "",
         };
-        choose(&built(env), own, found, !self.auth_url.trim().is_empty())
-    }
-
-    /// 프로그램에 든 로그인 ID 를 쓰는지. 그러면 홈페이지에 묻지 않는다
-    pub fn has_built_client(&self) -> bool {
-        self.auth_url.trim().is_empty() && !built(option_env!("CLAUDY_GOOGLE_CLIENT_ID")).is_empty()
+        let built = built(idp(provider).built);
+        let test = !self.auth_url.trim().is_empty();
+        let order = if test { [own, self.client_id.as_str(), &built] } else { [&built, own, ""] };
+        order.into_iter().map(str::trim).find(|v| !v.is_empty()).unwrap_or("").to_string()
     }
 
     pub fn client(&self) -> String {
@@ -218,11 +220,11 @@ impl Settings {
     }
 
     pub fn auth(&self) -> String {
-        if self.auth_url.trim().is_empty() { (if self.provider() == "naver" { NAVER_AUTH } else { GOOGLE_AUTH }).into() } else { self.auth_url.trim().into() }
+        if self.auth_url.trim().is_empty() { idp(&self.provider).auth.into() } else { self.auth_url.trim().into() }
     }
 
     pub fn token(&self) -> String {
-        if self.token_url.trim().is_empty() { (if self.provider() == "naver" { NAVER_TOKEN } else { GOOGLE_TOKEN }).into() } else { self.token_url.trim().into() }
+        if self.token_url.trim().is_empty() { idp(&self.provider).token.into() } else { self.token_url.trim().into() }
     }
 
     pub fn name(&self) -> String {
@@ -459,12 +461,12 @@ impl Store {
     }
 
     pub fn client_secret(&self, provider: &str) -> Option<String> {
-        let (name, env) = if provider == "naver" {
-            // 배포 파일에 넣은 값은 누구나 꺼내 볼 수 있다. 네이버는 PKCE 로 보안 값 없이 교환할 수 있어(token_endpoint_auth_methods 의 none) 넣지 않는다.
-            // 구글 데스크톱 앱의 값은 구글 문서가 비밀로 보지 않는다고 밝힌 것이라 빌드에 넣을 수 있다
-            (SECRET_NAVER_CLIENT, None)
-        } else {
-            (SECRET_CLIENT, option_env!("CLAUDY_GOOGLE_CLIENT_SECRET"))
+        // 배포 파일에 넣은 값은 누구나 꺼내 볼 수 있다. 네이버, 카카오, 메타는 PKCE 로 보안 값 없이 교환하므로 넣지 않는다.
+        // 구글 데스크톱 앱의 값은 구글 문서가 비밀로 보지 않는다고 밝힌 것이라 빌드에 넣을 수 있다
+        let (name, env) = match provider {
+            "google" => (SECRET_CLIENT, option_env!("CLAUDY_GOOGLE_CLIENT_SECRET")),
+            "naver" => (SECRET_NAVER_CLIENT, None),
+            _ => return None,
         };
         self.secrets
             .get(name)
@@ -544,24 +546,20 @@ mod tests {
     }
 
     #[test]
-    fn built_client_beats_a_wrong_saved_one() {
-        assert_eq!(choose("good", "wrong", "old", false), "good");
-        assert_eq!(choose("good", "test", "", true), "test");
-        assert_eq!(choose("", "", "found", false), "found");
-        assert_eq!(choose("", "", "", false), "");
-    }
-
-    #[test]
     fn provider_picks_endpoints_and_client() {
         let mut s = Settings { client_id: "g".into(), naver_client_id: "n".into(), ..Settings::default() };
-        assert_eq!((s.provider(), s.auth().as_str()), ("google", GOOGLE_AUTH));
-        if !s.has_built_client() {
-            assert_eq!(s.client(), "g");
+        for i in &IDPS {
+            s.provider = i.key.into();
+            assert_eq!((s.provider(), s.auth().as_str(), s.token().as_str()), (i.key, i.auth, i.token));
+            // 프로그램에 든 값이 저장된 값을 이긴다
+            let own = match i.key { "google" => "g", "naver" => "n", _ => "" };
+            assert_eq!(s.client(), Some(built(i.built)).filter(|b| !b.is_empty()).unwrap_or(own.into()));
         }
-        s.provider = "naver".into();
-        assert_eq!((s.provider(), s.client().as_str(), s.token().as_str()), ("naver", "n", NAVER_TOKEN));
-        // 이전 판의 설정 파일(provider 없음)은 구글로 읽는다
-        let old: Settings = serde_json::from_str(r#"{"client_id":"x"}"#).unwrap();
+        s.provider = "kakao".into();
+        s.auth_url = "http://127.0.0.1:1/auth".into();
+        assert_eq!((s.client().as_str(), s.auth().as_str()), ("g", "http://127.0.0.1:1/auth"));
+        // 이전 판의 설정 파일(provider 없음, 없어진 항목 있음)은 구글로 읽는다
+        let old: Settings = serde_json::from_str(r#"{"client_id":"x","found_google":"y"}"#).unwrap();
         assert_eq!(old.provider(), "google");
     }
 

@@ -23,11 +23,63 @@ struct Net {
 async fn net(opts: MockOpts, relay_audience: &str) -> Net {
     agent::STUN.store(false, std::sync::atomic::Ordering::Relaxed);
     let idp = idp::mock_idp(TcpListener::bind("127.0.0.1:0").await.unwrap(), opts).await.unwrap();
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let relay = l.local_addr().unwrap();
     let v = Verifier::new(&idp.jwks_url(), &[idp.issuer()], relay_audience);
-    let task = tokio::spawn(async move { relay::serve(l, RelayOpts::new(vec![v])).await });
+    let (relay, task) = serve_relay(vec![v]).await;
     Net { idp, relay, task }
+}
+
+/// 중개 서버를 띄운다. CLAUDY_WORKERD 에 workerd 의 자리를 주면 cloud 를 그 안에서 돌려 같은 시험을 한다.
+/// 먼저 cloud 에서 worker-build --release 를 해 둔다
+async fn serve_relay(vs: Vec<Verifier>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let Some(bin) = std::env::var_os("CLAUDY_WORKERD") else {
+        return (addr, tokio::spawn(async move { relay::serve(l, RelayOpts::new(vs)).await }));
+    };
+    drop(l);
+    let logins: Vec<_> = vs.iter().map(|v| serde_json::json!({ "issuers": v.issuers, "jwks": v.jwks_url, "audience": v.audience })).collect();
+    let build = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../cloud/build").canonicalize().unwrap();
+    let mut mods = String::new();
+    let mut dirs = vec![build.clone()];
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).unwrap().flatten().map(|f| f.path()) {
+            let name = f.strip_prefix(&build).unwrap().display().to_string();
+            if f.is_dir() {
+                dirs.push(f);
+            } else if name.ends_with(".js") && name != "index.js" {
+                mods += &format!(", (name = {name:?}, esModule = embed {name:?})");
+            } else if name.ends_with(".wasm") {
+                mods += &format!(", (name = {name:?}, wasm = embed {name:?})");
+            }
+        }
+    }
+    let cfg = format!(
+        r#"using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [(name = "main", worker = .w), (name = "internet", network = (allow = ["public", "private"]))],
+  sockets = [(name = "http", address = "{addr}", http = (), service = "main")]
+);
+const w :Workerd.Worker = (
+  modules = [(name = "index.js", esModule = embed "index.js"){mods}],
+  compatibilityDate = "2026-12-01",
+  bindings = [(name = "LOGINS", text = {:?}), (name = "ROOMS", durableObjectNamespace = "Room")],
+  durableObjectNamespaces = [(className = "Room", uniqueKey = "claudy-test", enableSql = true)],
+  durableObjectStorage = (inMemory = void)
+);
+"#,
+        serde_json::to_string(&logins).unwrap()
+    );
+    let file = build.join(format!("test-{}.capnp", addr.port()));
+    std::fs::write(&file, cfg).unwrap();
+    let mut child = tokio::process::Command::new(bin).arg("serve").arg("--verbose").arg(&file).kill_on_drop(true).spawn().unwrap();
+    for _ in 0..100 {
+        if TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = std::fs::remove_file(&file);
+    (addr, tokio::spawn(async move { drop(child.wait().await) }))
 }
 
 struct Device {
@@ -61,6 +113,9 @@ fn new_store(net: &Net, name: &str, hint: &str) -> Store {
 async fn login(store: &Store) {
     let s = store.settings();
     let p = agent::provider(store, &s);
+    // 되돌아올 포트가 정해진 서비스는 한 번에 하나씩 로그인한다
+    static FIXED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = FIXED.lock().await;
     let t = oauth::login(&p, &s.login_hint, |u| {
         let u = u.to_string();
         std::thread::spawn(move || {
@@ -69,7 +124,7 @@ async fn login(store: &Store) {
     })
     .await
     .unwrap();
-    store.secrets.set(store::SECRET_REFRESH, t.refresh_token.unwrap().as_bytes()).unwrap();
+    store.secrets.set(store::SECRET_REFRESH, t.lasting(&p).unwrap().as_bytes()).unwrap();
 }
 
 fn start(store: Store) -> Device {
@@ -255,7 +310,7 @@ async fn nothing_goes_through_the_relay() {
     let token = tokio::task::spawn_blocking(move || oauth::refresh(&p, &rt).ok().unwrap().id_token).await.unwrap();
     let url = |k: &str| format!("ws://{}/v1/{k}", net.relay);
     let text = |v: String| Message::text(v);
-    let (mut ws, _) = tokio_tungstenite::connect_async(url("control")).await.unwrap();
+    let mut ws = util::open_ws(&url("control"), &token).await.unwrap();
     let hello = ToRelay::Hello { v: claudy_link::PROTOCOL, token, public: public.clone(), name: "old".into(), offers: vec!["ssh".into()], keep: false };
     ws.send(text(serde_json::to_string(&hello).unwrap())).await.unwrap();
     // b 가 old 를 알아 스스로 믿을 때까지 기다린다
@@ -274,7 +329,7 @@ async fn nothing_goes_through_the_relay() {
             let Ok(FromRelay::Chan { id, token, initiator, .. }) = serde_json::from_str(t.as_str()) else { continue };
             let (tx, private, chan_url) = (tx.clone(), private.clone(), chan_url.clone());
             tokio::spawn(async move {
-                let (mut d, _) = tokio_tungstenite::connect_async(chan_url).await.unwrap();
+                let mut d = util::open_ws(&chan_url, &id).await.unwrap();
                 d.send(Message::text(serde_json::to_string(&Join { id, token }).unwrap())).await.unwrap();
                 let mut c = noise::handshake(d, initiator, &private).await.unwrap();
                 if initiator {
@@ -441,10 +496,8 @@ async fn naver_and_google_accounts_are_separate() {
     let g = idp::mock_idp(bind().await.unwrap(), MockOpts::default()).await.unwrap();
     let nv = MockOpts { audience: "naver-client".into(), id_ttl: 302, rotate: true, no_email: true, ..MockOpts::default() };
     let n = idp::mock_idp(bind().await.unwrap(), nv).await.unwrap();
-    let l = bind().await.unwrap();
-    let relay = l.local_addr().unwrap();
     let vs = vec![Verifier::new(&g.jwks_url(), &[g.issuer()], "mock-client"), Verifier::new(&n.jwks_url(), &[n.issuer()], "naver-client").named("naver")];
-    tokio::spawn(relay::serve(l, RelayOpts::new(vs)));
+    let (relay, _task) = serve_relay(vs).await;
     let gnet = Net { idp: g, relay, task: tokio::spawn(async {}) };
     let nnet = Net { idp: n, relay, task: tokio::spawn(async {}) };
     let mut nav = Vec::new();
@@ -610,8 +663,13 @@ async fn relay_refuses_connections_over_the_limit() {
     let _b = tokio_tungstenite::connect_async(url.as_str()).await.unwrap();
     assert!(tokio_tungstenite::connect_async(url.as_str()).await.is_err());
     drop(a);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(tokio_tungstenite::connect_async(url.as_str()).await.is_ok());
+    // 자리가 나는 때는 컴퓨터가 바쁘면 늦어진다
+    let again = async {
+        while tokio_tungstenite::connect_async(url.as_str()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), again).await.expect("자리가 났는데 받지 않음");
 }
 
 /// 휴대기기 앱은 PC 앱과 클라이언트 ID 가 다르다. 중개 서버에 함께 적은 ID 는 모두 받고, 적지 않은 ID 는 거절한다
@@ -866,4 +924,162 @@ async fn goes_through_my_other_device_when_direct_fails() {
     b.store.save_peers(&p).unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(round_trip(port, b"cut").await, 0);
+}
+
+/// 방은 로그인 토큰의 주인에게만 열린다. 이어 붙기 표는 받은 기기에서만, 통로의 입장 값은 한 번만 듣는다.
+/// 계정마다 방을 두는 cloud 에서만 돈다(CLAUDY_WORKERD)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cloud_room_opens_only_to_its_owner() {
+    use claudy_link::proto::{FromRelay, Join, ToRelay};
+    use claudy_link::route;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    if std::env::var_os("CLAUDY_WORKERD").is_none() {
+        return;
+    }
+    let net = net(MockOpts::default(), "mock-client").await;
+    let base = format!("ws://{}/v1", net.relay);
+    let token = async |who: &str| {
+        let st = new_store(&net, who, who);
+        login(&st).await;
+        let (p, rt) = (agent::provider(&st, &st.settings()), st.refresh_token().unwrap());
+        let _ = std::fs::remove_dir_all(&st.dir);
+        tokio::task::spawn_blocking(move || oauth::refresh(&p, &rt).ok().unwrap().id_token).await.unwrap()
+    };
+    let open = async |path: &str, room: &str| {
+        let mut r = format!("{base}/{path}").into_client_request().unwrap();
+        r.headers_mut().insert(route::HEADER, room.parse().unwrap());
+        tokio_tungstenite::connect_async(r).await.map(|x| x.0)
+    };
+    let key = || util::b64(&util::rand_bytes::<32>());
+    let hello = |t: &str, k: &str, keep| Message::text(serde_json::to_string(&ToRelay::Hello { v: claudy_link::PROTOCOL, token: t.into(), public: k.into(), name: "x".into(), offers: vec![], keep }).unwrap());
+    async fn next<S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin>(ws: &mut S) -> Option<FromRelay> {
+        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("답이 없음") {
+            Some(Ok(Message::Text(t))) => Some(serde_json::from_str(t.as_str()).unwrap()),
+            _ => None,
+        }
+    }
+    let (ta, tb) = (token("shin").await, token("other").await);
+    let (ra, rb) = (route::of(&ta), route::of(&tb));
+    assert_ne!(ra, rb);
+    // 방 이름이 없거나 꼴이 틀리면 열리지 않는다
+    assert!(open("control", "").await.is_err());
+    assert!(open("control", "../x").await.is_err());
+    // 남의 방에는 내 토큰으로 들어가지 못한다
+    let mut w = open("control", &ra).await.unwrap();
+    w.send(hello(&tb, &key(), false)).await.unwrap();
+    assert!(matches!(next(&mut w).await, Some(FromRelay::Error { .. })));
+    assert!(next(&mut w).await.is_none(), "끊어야 한다");
+    // 내용을 바꾼 토큰
+    let mut parts: Vec<String> = ta.split('.').map(str::to_string).collect();
+    let mut body: serde_json::Value = serde_json::from_slice(&util::unb64(&parts[1]).unwrap()).unwrap();
+    body["exp"] = 4_000_000_000u64.into();
+    parts[1] = util::b64(body.to_string().as_bytes());
+    let mut w = open("control", &ra).await.unwrap();
+    w.send(hello(&parts.join("."), &key(), false)).await.unwrap();
+    assert!(matches!(next(&mut w).await, Some(FromRelay::Error { .. })));
+    // 바른 토큰. 표를 받는다
+    let (ka, kb) = (key(), key());
+    let mut a = open("control", &ra).await.unwrap();
+    a.send(hello(&ta, &ka, true)).await.unwrap();
+    let Some(FromRelay::Welcome { keep, .. }) = next(&mut a).await else { panic!("환영이 없음") };
+    assert_eq!(route::of(&keep), ra);
+    // 표는 다른 기기 키로는 듣지 않는다
+    let mut w = open("control", &ra).await.unwrap();
+    w.send(hello(&keep, &kb, false)).await.unwrap();
+    assert!(matches!(next(&mut w).await, Some(FromRelay::KeepBad)));
+    // 같은 기기는 표로 다시 붙고, 이전 연결은 끊긴다
+    let mut a2 = open("control", &ra).await.unwrap();
+    a2.send(hello(&keep, &ka, false)).await.unwrap();
+    assert!(matches!(next(&mut a2).await, Some(FromRelay::Welcome { .. })));
+    while next(&mut a).await.is_some() {}
+    // 둘째 기기와 통로
+    let mut b = open("control", &ra).await.unwrap();
+    b.send(hello(&ta, &kb, false)).await.unwrap();
+    assert!(matches!(next(&mut b).await, Some(FromRelay::Welcome { .. })));
+    a2.send(Message::text(serde_json::to_string(&ToRelay::Connect { rid: 1, to: kb.clone() }).unwrap())).await.unwrap();
+    let find = async |ws: &mut _| loop {
+        if let Some(FromRelay::Chan { id, token, .. }) = next(ws).await {
+            return Join { id, token };
+        }
+    };
+    let (ja, jb) = (find(&mut a2).await, find(&mut b).await);
+    let join = |j: &Join| Message::text(serde_json::to_string(j).unwrap());
+    // 입장 값이 틀리면 끊긴다
+    let mut w = open("chan", &ra).await.unwrap();
+    w.send(join(&Join { id: ja.id.clone(), token: util::rand_token() })).await.unwrap();
+    assert!(next(&mut w).await.is_none());
+    // 먼저 온 쪽이 보낸 것은 상대가 올 때까지 맡아 둔다
+    let mut ca = open("chan", &ra).await.unwrap();
+    ca.send(join(&ja)).await.unwrap();
+    ca.send(Message::binary(vec![1u8, 2, 3])).await.unwrap();
+    // 같은 값으로 또 들어오지 못한다
+    let mut w = open("chan", &ra).await.unwrap();
+    w.send(join(&ja)).await.unwrap();
+    assert!(next(&mut w).await.is_none());
+    let mut cb = open("chan", &ra).await.unwrap();
+    cb.send(join(&jb)).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), cb.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(got.into_data().as_ref(), [1, 2, 3]);
+    cb.send(Message::binary(vec![9u8; 1000])).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), ca.next()).await.unwrap().unwrap().unwrap().into_data().len(), 1000);
+    // 주소 교환보다 훨씬 많은 양은 흘리지 않는다
+    for _ in 0..10 {
+        let _ = ca.send(Message::binary(vec![0u8; 60_000])).await;
+    }
+    let mut n = 0;
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(5), cb.next()).await {
+        n += m.into_data().len();
+    }
+    assert!(n <= 256 * 1024, "{n}");
+}
+
+/// 네 로그인이 모두 되고 서로 섞이지 않는다. 메타는 https 로만 되돌려 주고 갱신 토큰이 없어,
+/// 연결 서비스의 /cb 를 거쳐 돌아오고 이어 붙기 표로 다시 붙는다
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn four_logins_each_reach_their_own_devices() {
+    if std::env::var_os("CLAUDY_WORKERD").is_none() {
+        return;
+    }
+    agent::STUN.store(false, std::sync::atomic::Ordering::Relaxed);
+    let mut idps = Vec::new();
+    for i in &store::IDPS {
+        let o = MockOpts { audience: format!("{}-app", i.key), no_email: i.key != "google", no_refresh: i.once, ..MockOpts::default() };
+        idps.push((i.key, idp::mock_idp(TcpListener::bind("127.0.0.1:0").await.unwrap(), o).await.unwrap()));
+    }
+    let vs = idps.iter().map(|(k, m)| Verifier::new(&m.jwks_url(), &[m.issuer()], &format!("{k}-app"))).collect();
+    let (relay, _task) = serve_relay(vs).await;
+    let mut all = Vec::new();
+    for (k, m) in idps {
+        let net = Net { idp: m, relay, task: tokio::spawn(async {}) };
+        for n in ["a", "b"] {
+            let st = new_store(&net, &format!("{k}-{n}"), "shin");
+            let mut s = st.settings();
+            (s.provider, s.client_id) = (k.into(), format!("{k}-app"));
+            s.accept(true);
+            st.save_settings(&s).unwrap();
+            login(&st).await;
+            all.push((k, start(st)));
+        }
+    }
+    for w in all.chunks(2) {
+        let (k, a, b) = (w[0].0, &w[0].1, &w[1].1);
+        let st = wait(&a.store, "짝과 직접 연결", |s| s.devices.iter().any(|d| d.public == b.public && d.route == "direct")).await;
+        assert_eq!((st.provider.as_str(), st.devices.len()), (k, 1), "다른 로그인의 기기가 보임");
+        // 메타는 첫 로그인 토큰이 표로 바뀌어 있다
+        assert_eq!(a.store.refresh_token().unwrap().starts_with(claudy_link::proto::KEEP), k == "meta");
+    }
+    // 표만 가지고 다시 켜도 붙는다
+    let (_, m) = all.pop().unwrap();
+    let again = m.store.clone();
+    let _ = m.stop.send(true);
+    wait(&again, "꺼짐", |s| s.state == "꺼짐").await;
+    let (_tx, rx) = watch::channel(false);
+    let st = again.clone();
+    let t = tokio::spawn(async move { agent::run(st, rx).await });
+    wait(&again, "표로 다시 연결", connected).await;
+    // 쓸 수 없는 표면 다시 로그인하라고 알린다
+    again.secrets.set(store::SECRET_REFRESH, format!("{}{}.x", claudy_link::proto::KEEP, "0".repeat(64)).as_bytes()).unwrap();
+    wait(&again, "다시 로그인 필요", |s| s.state == "다시 로그인 필요").await;
+    t.abort();
 }

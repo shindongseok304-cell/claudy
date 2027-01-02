@@ -81,7 +81,8 @@ impl Verifier {
     }
 
     pub fn naver(client_id: &str) -> Verifier {
-        Verifier::new(crate::store::NAVER_JWKS, &[crate::store::NAVER_ISSUER.to_string()], client_id).named("naver")
+        let i = crate::store::idp("naver");
+        Verifier::new(i.jwks, &[i.issuer.to_string()], client_id).named(i.key)
     }
 
     pub fn named(mut self, provider: &str) -> Verifier {
@@ -167,11 +168,13 @@ pub struct MockOpts {
     pub no_email: bool,
     /// 갱신 응답에 로그인 토큰을 넣지 않는다
     pub refresh_without_id: bool,
+    /// 메타처럼 갱신 토큰을 주지 않는다
+    pub no_refresh: bool,
 }
 
 impl Default for MockOpts {
     fn default() -> Self {
-        MockOpts { audience: "mock-client".into(), id_ttl: 3600, refresh_ttl: None, rotate: false, no_email: false, refresh_without_id: false }
+        MockOpts { audience: "mock-client".into(), id_ttl: 3600, refresh_ttl: None, rotate: false, no_email: false, refresh_without_id: false, no_refresh: false }
     }
 }
 
@@ -285,9 +288,13 @@ fn mock_handle(st: &Mutex<MockState>, req: &Req) -> (u16, &'static str, Vec<u8>,
                 }
                 _ => return bad("unsupported_grant_type"),
             };
-            let rt = util::rand_token();
-            g.refresh.insert(rt.clone(), (sub.clone(), util::now_secs()));
-            json(serde_json::json!({ "id_token": g.id_token(&sub, Some(&nonce)), "access_token": "mock", "refresh_token": rt, "expires_in": g.opts.id_ttl, "token_type": "Bearer" }))
+            let mut v = serde_json::json!({ "id_token": g.id_token(&sub, Some(&nonce)), "access_token": "mock", "expires_in": g.opts.id_ttl, "token_type": "Bearer" });
+            if !g.opts.no_refresh {
+                let rt = util::rand_token();
+                g.refresh.insert(rt.clone(), (sub, util::now_secs()));
+                v["refresh_token"] = rt.into();
+            }
+            json(v)
         }
         _ => (404, "text/plain", b"not found".to_vec(), None),
     }

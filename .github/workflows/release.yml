@@ -10,6 +10,8 @@ env:
   CLAUDY_GOOGLE_CLIENT_ID: ${{ vars.CLAUDY_GOOGLE_CLIENT_ID }}
   CLAUDY_GOOGLE_CLIENT_SECRET: ${{ secrets.CLAUDY_GOOGLE_CLIENT_SECRET }}
   CLAUDY_NAVER_CLIENT_ID: ${{ vars.CLAUDY_NAVER_CLIENT_ID }}
+  CLAUDY_KAKAO_CLIENT_ID: ${{ vars.CLAUDY_KAKAO_CLIENT_ID }}
+  CLAUDY_META_CLIENT_ID: ${{ vars.CLAUDY_META_CLIENT_ID }}
 jobs:
   cross:
     name: Linux·Windows 빌드
@@ -33,6 +35,8 @@ jobs:
           pip install ziglang
           cargo install cargo-zigbuild --locked
       - run: scripts/build_cross.sh
+      - name: 설치 전 점검
+        run: bash scripts/preflight.sh "$PWD/dist/bin/linux-x86_64/claudy-link"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-cross
@@ -59,6 +63,8 @@ jobs:
             link
             ${{ github.event.repository.private && 'grc' || '' }}
       - run: zsh scripts/build_mac.sh
+      - name: 설치 전 점검
+        run: bash scripts/preflight.sh "$PWD/dist/bin/mac/Claudy.app/Contents/MacOS/claudy-link"
       - name: 묶기(앱 서명 유지를 위해 tar 로 옮김)
         run: tar -C dist/bin -cf bin-mac.tar mac
       - uses: actions/upload-artifact@v4
@@ -126,6 +132,9 @@ jobs:
           }
           if (-not $all.Count) { throw 'no parts' }
           exit $bad
+      - name: 설치 전 점검
+        shell: powershell
+        run: ./scripts/preflight.ps1 (Get-ChildItem parts -Recurse -Filter claudy-link.exe).FullName
       - run: cd manager; cargo build
       - shell: powershell
         run: ./scripts/test_update.ps1 rel

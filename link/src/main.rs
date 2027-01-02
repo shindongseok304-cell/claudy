@@ -13,7 +13,7 @@ const HELP: &str = "claudy-link — Claudy 기기 연결
 쓰는 법: claudy-link [--dir 폴더] [--file-secrets] <명령>
 
   agent                     실행기(로그인 유지, 통로 처리). 설정 앱이 띄운다
-  login [google|naver]      구글 또는 네이버 로그인(기본 브라우저)
+  login [google|naver|kakao|meta]  기본 브라우저로 로그인
   logout                    로그아웃(이 PC 의 갱신 토큰 삭제)
   status [--json]           상태와 기기 목록
   approve <확인번호|지문>   끊은 기기를 다시 연결
@@ -58,7 +58,7 @@ fn pick(devs: &[StatusDevice], key: &str) -> Result<StatusDevice, String> {
 fn print_status(st: &Status) {
     println!("상태: {}{}", st.state, if st.detail.is_empty() { String::new() } else { format!(" ({})", st.detail) });
     if !st.email.is_empty() || st.state == "연결됨" {
-        println!("계정: {} {}", store::provider_label(&st.provider), st.email);
+        println!("계정: {} {}", store::idp(&st.provider).label, st.email);
     }
     println!("이 PC: {} [{}]", st.name, st.fingerprint);
     println!("원격 접속 받기: {}", if st.accept_incoming { "켬" } else { "끔" });
@@ -131,15 +131,15 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             let mut s = store.settings();
             let want = arg(1);
             if !want.is_empty() {
-                if !store::PROVIDERS.contains(&want.as_str()) {
-                    return Err(format!("로그인 서비스는 {} 중 하나입니다", store::PROVIDERS.join(", ")));
+                if store::idp(&want).key != want {
+                    return Err(format!("로그인 서비스는 {} 중 하나입니다", store::IDPS.iter().map(|i| i.key).collect::<Vec<_>>().join(", ")));
                 }
                 s.provider = want;
             }
             let p = agent::provider(&store, &s);
-            println!("브라우저에서 {} 로그인을 마치세요.", store::provider_label(p.kind));
+            println!("브라우저에서 {} 로그인을 마치세요.", store::idp(p.kind).label);
             let t = oauth::login(&p, &s.login_hint, oauth::open_browser).await?;
-            let rt = t.refresh_token.ok_or("갱신 토큰을 받지 못했습니다. 계정의 연결된 앱 목록에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
+            let rt = t.lasting(&p).ok_or("갱신 토큰을 받지 못했습니다. 계정의 연결된 앱 목록에서 Claudy 를 지운 뒤 다시 로그인하세요")?;
             // 로그인을 마친 뒤에만 서비스를 바꾼다. 취소하면 이전 로그인이 그대로 남는다
             let mut now = store.settings();
             if now.provider() != p.kind {
@@ -155,7 +155,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             store.secrets.set(store::SECRET_REFRESH, rt.as_bytes())?;
             // 설정 앱이 이 표시를 보고 실행기를 켠다. 어디서 로그인했든 같다
             store.mark_enabled(true)?;
-            store.log(&format!("{} 로그인함", store::provider_label(p.kind)));
+            store.log(&format!("{} 로그인함", store::idp(p.kind).label));
             println!("로그인했습니다. 갱신 토큰은 {}에 보관했습니다.", store.secrets.label());
             Ok(())
         }
@@ -169,12 +169,39 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         // 배포 전 점검. 사람이 계정을 고르기 직전까지 실제 서버로 확인한다
+        // 설치 전 점검. 켜질 로그인마다 계정을 고르는 화면까지 열리는지, 중개 서버가 답하는지 본다
         "check" => {
-            let p = agent::provider(&store, &store.settings());
-            println!("로그인 ID …{}", p.client_id.get(..24).unwrap_or(&p.client_id));
-            tokio::task::spawn_blocking(move || oauth::check(&p)).await.map_err(|e| e.to_string())??;
-            println!("로그인 준비 정상. 계정을 고르는 것부터는 사람이 합니다");
-            Ok(())
+            let base = store.settings();
+            let mut bad = Vec::new();
+            let mut n = 0;
+            for i in &store::IDPS {
+                let s = store::Settings { provider: i.key.into(), ..base.clone() };
+                if s.client_of(i.key).is_empty() || (i.key == "google" && store.client_secret(i.key).is_none()) {
+                    println!("{} 준비 중(이 판에 로그인 ID 없음)", i.label);
+                    continue;
+                }
+                n += 1;
+                let p = agent::provider(&store, &s);
+                match tokio::task::spawn_blocking(move || oauth::check(&p)).await.map_err(|e| e.to_string())? {
+                    Ok(()) => println!("{} 로그인 준비 정상", i.label),
+                    Err(e) => bad.push(format!("{}: {e}", i.label)),
+                }
+            }
+            if n == 0 {
+                bad.push("쓸 수 있는 로그인이 없습니다".into());
+            }
+            // 아무 계정의 것도 아닌 표로 연다. 들어가지는 못하고 답하는지만 본다
+            let nobody = format!("{}{}.check", claudy_link::proto::KEEP, "0".repeat(64));
+            match claudy_link::util::open_ws(&format!("{}/v1/control", base.relay()), &nobody).await {
+                Ok(_) => println!("중개 서버 응답 정상"),
+                Err(e) => bad.push(e),
+            }
+            if bad.is_empty() {
+                println!("계정을 고르는 것부터는 사람이 합니다");
+                Ok(())
+            } else {
+                Err(bad.join("\n"))
+            }
         }
         "logout" => {
             store.secrets.delete(store::SECRET_REFRESH);
@@ -206,19 +233,12 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
-        // 로그인 앱의 클라이언트 ID 를 받아 두고, 어느 로그인을 쓸 수 있는지 알려 준다
+        // 어느 로그인을 쓸 수 있는지 알려 준다
         "prepare" => {
-            let url = std::env::var("CLAUDY_LOGIN_URL").unwrap_or_else(|_| store::LOGIN_URL.into());
-            let mut s = store.settings();
-            let got = if s.has_built_client() { Ok((s.found_google.clone(), s.found_naver.clone())) } else { tokio::task::spawn_blocking(move || oauth::fetch_ids(&url)).await.map_err(|e| e.to_string())? };
-            if let Ok((g, n)) = &got {
-                if (&s.found_google, &s.found_naver) != (g, n) {
-                    s.found_google = g.clone();
-                    s.found_naver = n.clone();
-                    store.save_settings(&s)?;
-                }
-            }
-            println!("{}", serde_json::json!({"google": !s.client_of("google").is_empty() && store.client_secret("google").is_some(), "naver": !s.client_of("naver").is_empty(), "error": got.err().unwrap_or_default()}));
+            let s = store.settings();
+            let ready = |k: &str| !s.client_of(k).is_empty() && (k != "google" || store.client_secret(k).is_some());
+            let m: serde_json::Map<_, _> = store::IDPS.iter().map(|i| (i.key.to_string(), ready(i.key).into())).collect();
+            println!("{}", serde_json::Value::Object(m));
             Ok(())
         }
         "approve" => {

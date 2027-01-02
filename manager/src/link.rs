@@ -317,10 +317,7 @@ pub fn dispatch(agent: &Agent, data: &Path, cmd: &str, args: &Value) -> Result<V
         }
         "link.login" => {
             let provider = arg(args, "provider");
-            if !matches!(provider.as_str(), "google" | "naver") {
-                return Err("구글이나 네이버를 고르세요".into());
-            }
-            cli(&["login", &provider], None)?;
+            cli(&["login", safe(&provider)?], None)?;
             let _ = std::fs::create_dir_all(dir(data));
             std::fs::write(enabled_file(data), b"").map_err(|e| e.to_string())?;
             agent.apply(data);

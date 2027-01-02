@@ -15,6 +15,7 @@ pub mod oauth;
 pub mod phone;
 pub mod proto;
 pub mod relay;
+pub mod route;
 pub mod secret;
 #[cfg(feature = "shell")]
 pub mod shell;

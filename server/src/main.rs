@@ -1909,7 +1909,7 @@ if (-not $alive) {{
 const RELEASE_REPO: &str = "shindongseok304-cell/claudy";
 
 /// 판마다 설치 파일의 SHA-256 을 적은 목록. 새 판은 이 목록에 오른 뒤에 받는다
-const FEED_URL: &str = "https://genealogypost.com/wp-content/uploads/claudy/updates.json";
+const FEED_URL: &str = "https://github.com/shindongseok304-cell/claudy/releases/latest/download/updates.json";
 
 async fn feed() -> Result<serde_json::Value, String> {
     let out = tokio::process::Command::new("curl")
@@ -1930,7 +1930,7 @@ fn feed_sha(feed: &serde_json::Value, ver: &str, file: &str) -> Result<String, S
         .and_then(|f| f["sha256"].as_str())
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|s| s.to_ascii_lowercase())
-        .ok_or_else(|| format!("genealogypost 의 판 목록에 v{ver} {file} 의 서명된 설치 파일이 없다. 확인할 수 없는 설치 파일은 받지 않는다"))
+        .ok_or_else(|| format!("판 목록에 v{ver} {file} 의 서명된 설치 파일이 없다. 확인할 수 없는 설치 파일은 받지 않는다"))
 }
 
 fn newest(feed: &serde_json::Value, file: &str) -> Option<String> {

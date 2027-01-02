@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# genealogypost 에 올릴 판 목록을 만든다. 사용: scripts/feed.sh [지금 올라가 있는 목록]
+# 릴리스에 함께 올릴 판 목록을 만든다. 사용: scripts/feed.sh [지금 올라가 있는 목록]
 # packaging/updates.json 의 달라진 점에 dist/release 의 설치 파일 4종의 크기와 SHA-256 을 적는다.
 # 지난 판의 파일 값은 지금 올라가 있는 목록에서 이어받는다. 결과: dist/release/updates.json
 set -euo pipefail

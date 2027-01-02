@@ -462,12 +462,12 @@ window.__demo=(function(){
     'app.update_skip':()=>cmds['app.update_state'](),'app.update_seen':()=>cmds['app.update_state'](),'app.touch':()=>null,
     'app.update_install':a=>q.includes('busy')&&!a.force?{started:false,busy:['원격 화면']}:(D.upd={phase:'install'},{started:true}),
     'app.open_url':()=>({opened:true}),
-    'app.info':()=>({server:'0.8.0',version:'0.8.0',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
+    'app.info':()=>({server:'0.8.1',version:'0.8.1',dataDir:'C:\\Users\\user\\.claudy',hostsFile:'C:\\Users\\user\\.claudy\\hosts.toml'}),
     'app.status':()=>({running:!q.includes('off'),hosts:D.hosts.length}),
     'behavior.get':()=>clone(D.beh),
     'admin.status':()=>({on:!!D.beh.adminMode,items:/Mac/.test(navigator.platform||'')?[['files','Claude용','전체 디스크 접근 권한','폴더마다 뜨는 「접근하려고 합니다」 창이 사라집니다.'],['input','Claude용','기기 제어 및 데이터 접근','Final Cut Pro 같은 앱을 대신 조작합니다.'],['screen','Claude용','화면 기록','화면과 창을 찍어 확인합니다.'],['input','원격 접속용','기기 제어 및 데이터 접근','다른 PC에서 이 Mac을 조작합니다.'],['screen','원격 접속용','화면 기록','다른 PC에서 이 Mac의 화면을 봅니다.']].map((x,i)=>({id:x[0],who:x[1],name:x[2],what:x[3],state:i>2?'ok':q.includes('off3')?(i?'no':'ok'):'unknown'})):[{id:'account',who:'필요한 권한',name:'관리자 계정',what:'프로그램 설치와 서비스 설정에 필요합니다.',state:'ok'}],log:D.beh.adminMode?['2026-12-27 18:00:00 관리자 모드를 켰습니다']:[]}),
     'admin.open':()=>null,'admin.restart_claude':()=>null,
-    'link.prepare':()=>({google:!q.includes('nologin'),naver:!q.includes('nologin'),error:''}),
+    'link.prepare':()=>({google:!q.includes('nologin'),naver:!q.includes('nologin'),kakao:!q.includes('nologin'),meta:!q.includes('nologin')}),
     'behavior.set':a=>{Object.assign(D.beh,a);return clone(D.beh)},
     'terminal.get':()=>clone(D.term),
     'terminal.open':()=>({ok:true}),'phone.shot':()=>{const c=document.createElement('canvas');c.width=540;c.height=1260;const g=c.getContext('2d');g.fillStyle='#2b5';g.fillRect(0,0,540,1260);g.fillStyle='#fff';g.font='40px sans-serif';g.fillText(new Date().toLocaleTimeString(),120,300);return {width:1080,height:2520,image:c.toDataURL('image/jpeg').split(',')[1]}},'phone.act':a=>{(window.PHA=window.PHA||[]).push(a.q);return {ok:true}},'phone.close':()=>null,'phone.send':()=>({saved:'Download/사진.jpg'}),'claude.check':a=>({has:!!(D.cl||{})[a.name]||a.name!=='pi'}),'claude.install':async a=>{await new Promise(r=>setTimeout(r,1500));(D.cl=D.cl||{})[a.name]=1;return {has:true}},
@@ -746,7 +746,7 @@ const PAGES={
  }
 };
 /* ── 계정·기기 ─────────────────────────────────────────────────
-   구글·네이버로 로그인하면 같은 계정의 기기끼리 승인 없이 서로 이어진다. 다른 계정의 기기는 보이지도 않는다.
+   구글·메타·네이버·카카오로 로그인하면 같은 계정의 기기끼리 승인 없이 서로 이어진다. 다른 계정의 기기는 보이지도 않는다.
    사용자가 끊은 기기와 「원격 접속 받기」를 끈 PC 에는 들어오지 못한다. */
 async function loadLink(){try{S.lk=await call('link.status');S.lkErr=''}catch(e){S.lkErr=String(e.message||e)}if(!typing()&&(S.tab==='link'||S.tab==='net'||S.tab==='admin'||S.tab==='shares'||S.tab==='modes'&&S.mv==='main'||S.tab==='hosts'&&(S.F||S.D)))render(true)}
 /* 적고 있는 칸이 있으면 화면을 다시 그리지 않는다 */
@@ -759,12 +759,12 @@ function orb(k,now,picked){const g=UI.logos[k],on=k===now,gray='#8A8F98';
 function linkPage(){
   const L=S.lk||{},P=S.lkp||{};
   if(S.lk&&!L.installed)return grp('',card(row('기기 연결','이 판에는 기기 연결 구성 요소(claudy-link)가 들어 있지 않습니다','')));
-  const st=L.state||'확인 중',now=L.enabled&&!/로그인 안 됨/.test(st)?(L.provider==='naver'?'naver':'google'):null,again=/다시 로그인|등록 해제/.test(st);
+  const st=L.state||'확인 중',now=L.enabled&&!/로그인 안 됨/.test(st)?(UI.logos[L.provider]?L.provider:'google'):null,again=/다시 로그인|등록 해제/.test(st);
   const k=S.orb||now||'google',on=k===now,can=!!P[k],col=UI.colors.light;
   const glass=(label,a,tint,x)=>'<div><button class="glass" data-a="lk" data-k="'+a+'" style="--tint:'+tint+'" '+(x||'')+'><span>'+label+'</span></button></div>';
-  HELP.push(['로그인','로그인하면 같은 계정의 기기끼리 주소와 암호, 승인 없이 바로 연결됩니다. 로그인하지 않아도 서버 등록과 SSH 접속은 그대로 씁니다. 구글에서는 이름과 전자우편, 네이버에서는 계정 번호만 받습니다.']);
+  HELP.push(['로그인','로그인하면 같은 계정의 기기끼리 주소와 암호, 승인 없이 바로 연결됩니다. 로그인하지 않아도 서버 등록과 SSH 접속은 그대로 씁니다. 구글에서는 이름과 전자우편, 나머지에서는 계정 번호만 받습니다.']);
   return '<div class="mid"><div class="orbs">'+Object.keys(UI.logos).map(x=>orb(x,now,k)).join('')+'</div>'+
-    grp('',card((on?kv(T_('id'),L.email||'로그인됨'):'')+kv(T_('link'),on?st:can?'연결되지 않음':S.lkp||k==='meta'||k==='kakao'?'준비 중':'확인 중')))+
+    grp('',card((on?kv(T_('id'),L.email||'로그인됨'):'')+kv(T_('link'),on?st:can?'연결되지 않음':S.lkp?'준비 중':'확인 중')))+
     (!on&&now&&can?'<div class="note">한 번에 한 계정만 연결합니다. 로그인하면 '+provName(now)+' 계정 대신 연결합니다.</div>':'')+
     (can&&(!on||again)?glass(S.lkBusy==='login'?'브라우저에서 로그인하세요…':on?'다시 로그인':provName(k)+'로 로그인','login',col.primary,'data-p="'+k+'"'+(S.lkBusy?' disabled':'')):'')+
     (on?glass(T_('logout'),'logout',col.danger):'')+
@@ -1526,7 +1526,7 @@ function updPage(){
     const tag=x.version===U.current?'<span class="tag">현재</span>':U.newer&&x.version===U.latest?'<span class="tag new">새 버전</span>':'';
     return '<button class="row click urel'+(open?' open':'')+'" data-a="updrel" data-v="'+esc(x.version)+'" data-o="'+(open?1:0)+'" aria-expanded="'+open+'"><span class="t">'+esc(x.version)+'</span>'+tag+'<span class="sub">'+koDate(x.date)+'</span><span class="chev">'+ic('chev',16)+'</span></button>'+
       (open?'<ul class="unotes">'+x.notes.map(n=>'<li>'+esc(n)+'</li>').join('')+'</ul>':'')}).join('')||emptyBox('기록이 없습니다')),
-    '<button class="lnk" data-a="updopen">genealogypost에서 보기</button>');
+    '<button class="lnk" data-a="updopen">GitHub에서 보기</button>');
   return h;
 }
 function updAsk(){
@@ -1818,7 +1818,7 @@ document.addEventListener('click',async e=>{
    case 'updforce':updInstall(true);break;
    case 'updno':S.updForce=false;render(true);break;
    case 'updrel':S.updOpen=S.updOpen||{};S.updOpen[el.dataset.v]=el.dataset.o!=='1';render(true);break;
-   case 'updopen':call('app.open_url',{url:'https://genealogypost.com/claudy/'}).catch(()=>{});break;
+   case 'updopen':call('app.open_url',{url:'https://github.com/shindongseok304-cell/claudy/releases'}).catch(()=>{});break;
    case 'asklater':askClose();break;
    case 'askskip':askClose();call('app.update_skip',{version:S.upd.latest}).then(updSet).catch(()=>{});break;
    case 'askgo':askClose();await enter('update');updInstall(false);break;
